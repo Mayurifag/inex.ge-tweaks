@@ -10,7 +10,7 @@ export default [
   {
     files: ['src/**/*.js'],
     languageOptions: {
-      ecmaVersion: 2024,
+      ecmaVersion: 2026,
       sourceType: 'module',
       globals: {
         ...globals.browser,
@@ -20,7 +20,7 @@ export default [
   {
     files: ['vite.config.mjs', 'eslint.config.mjs', 'stylelint.config.mjs', 'scripts/**/*.mjs'],
     languageOptions: {
-      ecmaVersion: 2024,
+      ecmaVersion: 2026,
       sourceType: 'module',
       globals: {
         ...globals.node,
