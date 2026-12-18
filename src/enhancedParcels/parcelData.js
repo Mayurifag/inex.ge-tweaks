@@ -1,33 +1,35 @@
 import { mergeOriginInfo, normalizeTransportType } from './origin.js';
+import { getAuthorization } from '../session.js';
+import { getCountryName } from '../countries.js';
+import { TAKEOUT_STATUS } from './constants.js';
 
 const API_BASE = 'https://inex.ge/api/v1';
 const CACHE_STORAGE_KEY = 'inex_enhanced_parcels_data_v9';
 const EVENT_FETCH_CONCURRENCY = 6;
-const ARRIVED_EVENT_TYPES = new Set(['DistributionInPickupLocation']);
+let dayFormatter;
+let timeFormatter;
 
 export const DATA_TTL = 5 * 60_000;
 
-export async function loadParcelData(cachedInfo, takeoutStatus) {
-  const token =
-    localStorage.getItem('accessToken') || sessionStorage.getItem('session_accessToken');
-  if (!token) return null;
-
-  const tokenType =
-    localStorage.getItem('tokenType') || sessionStorage.getItem('session_tokenType') || 'Bearer';
-  const headers = { Authorization: `${tokenType} ${token}`, 'Accept-Language': 'en' };
-  const list = await fetchJson(`${API_BASE}/front/cabinet/parcels?perPage=100`, { headers });
+export async function loadParcelData(cachedInfo, token, signal) {
+  const options = {
+    headers: { Authorization: getAuthorization(token), 'Accept-Language': 'en' },
+    signal,
+  };
+  const list = await fetchJson(`${API_BASE}/front/cabinet/parcels?perPage=100`, options);
   const parcels = flattenParcels(list);
-  const activeParcels = parcels.filter((parcel) => parcel.status !== Number(takeoutStatus));
+  const activeParcels = parcels.filter((parcel) => parcel.status !== Number(TAKEOUT_STATUS));
 
   await mapWithConcurrency(activeParcels, EVENT_FETCH_CONCURRENCY, async (parcel) => {
     const cached = cachedInfo.get(parcel.tracking);
     try {
-      const events = await fetchParcelEvents(parcel.id, headers);
+      const events = await fetchParcelEvents(parcel.id, options);
       parcel.latestEvent = events.latestEvent;
       parcel.eventCount = events.eventCount;
     } catch {
+      signal.throwIfAborted();
       parcel.latestEvent = cached?.latestEvent || null;
-      parcel.eventCount = cached?.eventCount || 0;
+      parcel.eventCount = cached?.eventCount;
     }
   });
 
@@ -44,10 +46,16 @@ export async function loadParcelData(cachedInfo, takeoutStatus) {
   );
 }
 
-export function readParcelDataCache() {
+export function readParcelDataCache(owner) {
+  if (!owner) return null;
   try {
     const cache = JSON.parse(localStorage.getItem(CACHE_STORAGE_KEY));
-    if (!cache?.fetchedAt || !Array.isArray(cache.parcels)) return null;
+    if (
+      cache?.owner !== owner ||
+      !Number.isFinite(cache.fetchedAt) ||
+      !Array.isArray(cache.parcels)
+    )
+      return null;
 
     return {
       fetchedAt: cache.fetchedAt,
@@ -58,11 +66,12 @@ export function readParcelDataCache() {
   }
 }
 
-export function writeParcelDataCache(info) {
+export function writeParcelDataCache(info, owner) {
+  if (!owner) return;
   try {
     localStorage.setItem(
       CACHE_STORAGE_KEY,
-      JSON.stringify({ fetchedAt: Date.now(), parcels: [...info.values()] }),
+      JSON.stringify({ owner, fetchedAt: Date.now(), parcels: [...info.values()] }),
     );
   } catch {
     return;
@@ -166,17 +175,6 @@ function getShipmentRouteCountry(name) {
   return countries[routeCode] || '';
 }
 
-function getCountryName(countryCode) {
-  const countries = {
-    CN: 'China',
-    GR: 'Greece',
-    TR: 'Turkey',
-    US: 'USA',
-  };
-
-  return countries[countryCode] || '';
-}
-
 function getTransportInfo(attributes) {
   const transportType = normalizeTransportType(attributes?.shipmentType);
   if (!transportType) return {};
@@ -185,10 +183,8 @@ function getTransportInfo(attributes) {
   return { transportType, transportName: names[transportType] };
 }
 
-async function fetchParcelEvents(parcelId, headers) {
-  const events = await fetchJson(`${API_BASE}/front/cabinet/parcels/${parcelId}/events`, {
-    headers,
-  });
+async function fetchParcelEvents(parcelId, options) {
+  const events = await fetchJson(`${API_BASE}/front/cabinet/parcels/${parcelId}/events`, options);
   const event = events?.data?.[0];
   if (!event) return { latestEvent: null, eventCount: 0 };
 
@@ -214,8 +210,9 @@ function getProcessText(parcel) {
 }
 
 function isArrivedParcel(parcel) {
+  if (parcel.eventCount === undefined) return undefined;
   if (!parcel.eventCount) return false;
-  return ARRIVED_EVENT_TYPES.has(parcel.latestEvent?.type || parcel.latestEvent?.name);
+  return (parcel.latestEvent?.type || parcel.latestEvent?.name) === 'DistributionInPickupLocation';
 }
 
 function getEventLabel(event) {
@@ -240,7 +237,8 @@ function formatDate(value) {
   const date = parseDate(value);
   if (!date) return '';
 
-  return new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' }).format(date);
+  dayFormatter ??= new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });
+  return dayFormatter.format(date);
 }
 
 function formatDateTime(value) {
@@ -248,13 +246,13 @@ function formatDateTime(value) {
   if (!date) return '';
 
   const dayLabel = formatRelativeDay(date);
-  const time = new Intl.DateTimeFormat('en', {
+  timeFormatter ??= new Intl.DateTimeFormat('en', {
     hour: '2-digit',
     hour12: false,
     minute: '2-digit',
-  }).format(date);
+  });
 
-  return `${dayLabel}, ${time}`;
+  return `${dayLabel}, ${timeFormatter.format(date)}`;
 }
 
 function formatRelativeDay(date) {
@@ -270,8 +268,5 @@ function formatRelativeDay(date) {
   if (diffDays === 1) return '1 day ago';
   if (diffDays > 1 && diffDays < 7) return `${diffDays} days ago`;
 
-  return new Intl.DateTimeFormat('en', {
-    day: 'numeric',
-    month: 'short',
-  }).format(date);
+  return formatDate(date);
 }

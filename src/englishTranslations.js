@@ -8,7 +8,6 @@ export const TRANSLATIONS = new Map([
   ['მეტი', 'More'],
   ['ფასები', 'Prices'],
   ['კონტაქტი', 'Contact'],
-  ['FAQ', 'FAQ'],
   ['ხშირად დასმული კითხვები', 'Frequently Asked Questions'],
   ['რეგისტრაცია', 'Register'],
   ['შესვლა', 'Log In'],

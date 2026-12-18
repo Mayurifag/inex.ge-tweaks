@@ -1,7 +1,7 @@
 /* ==UserStyle==
 @name           inex.ge dark
 @namespace      github.com/Mayurifag/inex.ge-tweaks
-@version        0.1.4
+@version        0.1.5
 @description    Dark theme skeleton for inex.ge.
 @author         Mayurifag
 @updateURL      https://github.com/Mayurifag/inex.ge-tweaks/raw/refs/heads/dist/dark.user.css
@@ -19,6 +19,7 @@
     --inex-border: #484d6c;
     --inex-border-soft: #3a3f5a;
     --inex-red: #ff6e6e;
+    --inex-action-bg: #c53240;
     --inex-cyan: #8be9fd;
     --inex-green: #50fa7b;
     --inex-yellow: #f1fa8c;
@@ -134,7 +135,7 @@
     color: var(--inex-dim) !important;
   }
 
-  a:not([class*='bg-primary-base']),
+  a,
   [class*='text-icons-text-primary'],
   [class*='text-gray-900'],
   [class*='text-gray-800'],
@@ -198,14 +199,18 @@
     box-shadow: 0 14px 40px var(--inex-shadow) !important;
   }
 
-  [class*='bg-primary-base'],
-  [class*='bg-secondary-base'] {
-    background-color: var(--inex-red) !important;
+  .bg-primary-base,
+  .bg-secondary-base,
+  [class~='hover:bg-primary-base']:hover,
+  [class~='hover:bg-secondary-base']:hover {
+    background-color: var(--inex-action-bg) !important;
     color: var(--inex-white) !important;
   }
 
-  [class*='bg-primary-light'],
-  [class*='bg-primary-dark'] {
+  .bg-primary-light,
+  .bg-primary-dark,
+  [class~='hover:bg-primary-light']:hover,
+  [class~='hover:bg-primary-dark']:hover {
     background-color: var(--inex-surface-3) !important;
     color: var(--inex-text) !important;
   }

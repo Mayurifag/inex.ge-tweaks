@@ -1,16 +1,12 @@
 import { DYNAMIC_TRANSLATIONS, TRANSLATIONS } from './englishTranslations.js';
+import { normalizeText } from './enhancedParcels/dom.js';
 
 const GEORGIAN_TEXT = /[\u10a0-\u10ff]/;
-const HISTORY_PATCHED_KEY = 'inexEnglishLanguagePatched';
 const TRANSLATED_ATTRIBUTES = ['alt', 'aria-label', 'title', 'placeholder'];
 const OBSERVED_ATTRIBUTES = [...TRANSLATED_ATTRIBUTES, 'href'];
 
 let translationTimer;
 const pendingTranslationRoots = new Set();
-
-function normalizeText(text) {
-  return text.replace(/\s+/g, ' ').trim();
-}
 
 function translateDynamicText(text) {
   let translation = text;
@@ -23,16 +19,16 @@ function translateDynamicText(text) {
 }
 
 function englishUrl(url) {
-  const next = new URL(url, location.href);
+  const next = URL.parse(url, location.href);
 
-  if (next.hostname !== location.hostname) return null;
+  if (next?.origin !== location.origin) return null;
   if (!/^\/ka(?:\/|$)/.test(next.pathname)) return null;
 
   next.pathname = next.pathname.replace(/^\/ka(?=\/|$)/, '/en');
   return next.href;
 }
 
-function redirectToEnglish() {
+export function redirectToEnglish() {
   const next = englishUrl(location.href);
 
   if (next) location.replace(next);
@@ -60,12 +56,19 @@ function hideEnglishLanguageChooser() {
 }
 
 function translateNodeText(node) {
+  if (
+    !GEORGIAN_TEXT.test(node.nodeValue) ||
+    node.parentElement?.closest(
+      'script, style, textarea, option:not([value]), [contenteditable], [data-inex-tracking-code]',
+    )
+  )
+    return;
   const value = normalizeText(node.nodeValue || '');
   const translation = TRANSLATIONS.get(value);
   const dynamicTranslation = translation ?? translateDynamicText(value);
 
   if (dynamicTranslation !== value) {
-    node.nodeValue = node.nodeValue.replace(node.nodeValue.trim(), dynamicTranslation);
+    node.nodeValue = node.nodeValue.replace(node.nodeValue.trim(), () => dynamicTranslation);
   }
 }
 
@@ -101,14 +104,7 @@ function translateTree(root) {
     translateAttributes(element);
   }
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const parent = node.parentElement;
-      if (parent?.closest('script, style, textarea')) return NodeFilter.FILTER_REJECT;
-      if (!GEORGIAN_TEXT.test(node.nodeValue || '')) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 
   while (walker.nextNode()) {
     translateNodeText(walker.currentNode);
@@ -118,12 +114,15 @@ function translateTree(root) {
 function flushPendingTranslations() {
   translationTimer = undefined;
 
-  for (const node of pendingTranslationRoots) translateTree(node);
+  for (const node of pendingTranslationRoots) {
+    if (node.isConnected) translateTree(node);
+  }
   pendingTranslationRoots.clear();
   hideEnglishLanguageChooser();
 }
 
 function scheduleTranslateTree(node) {
+  if (node.nodeType === Node.TEXT_NODE && !GEORGIAN_TEXT.test(node.nodeValue)) return;
   pendingTranslationRoots.add(node);
 
   if (translationTimer) return;
@@ -136,7 +135,7 @@ function observeTranslations() {
     for (const mutation of mutations) {
       for (const node of mutation.addedNodes) scheduleTranslateTree(node);
       if (mutation.type === 'characterData') scheduleTranslateTree(mutation.target);
-      if (mutation.type === 'attributes') scheduleTranslateTree(mutation.target);
+      if (mutation.type === 'attributes') translateAttributes(mutation.target);
     }
   });
 
@@ -178,49 +177,9 @@ function bindEnglishNavigation() {
   );
 }
 
-function bindEnglishRouteChanges() {
-  if (history[HISTORY_PATCHED_KEY]) return;
-
-  history[HISTORY_PATCHED_KEY] = true;
-
-  for (const method of ['pushState', 'replaceState']) {
-    const original = history[method];
-
-    history[method] = function patchedEnglishHistoryMethod(...args) {
-      const result = original.apply(this, args);
-      redirectToEnglish();
-      return result;
-    };
-  }
-
-  addEventListener('popstate', redirectToEnglish);
-}
-
-function bindLazyTranslationPasses() {
-  for (const delay of [500, 1500, 3000, 6000]) {
-    setTimeout(() => scheduleTranslateTree(document.documentElement), delay);
-  }
-}
-
 export function applyEnglishLanguage() {
-  redirectToEnglish();
-
-  if (document.readyState === 'loading') {
-    document.addEventListener(
-      'DOMContentLoaded',
-      () => {
-        translateTree(document.documentElement);
-        hideEnglishLanguageChooser();
-      },
-      { once: true },
-    );
-  } else {
-    translateTree(document.documentElement);
-    hideEnglishLanguageChooser();
-  }
-
+  translateTree(document.documentElement);
+  hideEnglishLanguageChooser();
   observeTranslations();
   bindEnglishNavigation();
-  bindEnglishRouteChanges();
-  bindLazyTranslationPasses();
 }

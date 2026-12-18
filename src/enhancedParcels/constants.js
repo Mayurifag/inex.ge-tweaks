@@ -14,7 +14,6 @@ export const DETAIL_USER_FIELD_ATTRIBUTE = 'data-inex-user-detail-hidden';
 export const TAKEOUT_STATUS = '5';
 export const TAKEOUT_RE = /^(?:Takeout|Taken\s*Out|გატანილი|Забрано|Выдано)$/i;
 export const ARRIVED_RE = /^(?:Arrived|ჩამოსულ(?:ია|ი)?|Прибыл|Прибыло)$/i;
-export const BATUMI_RE = /batumi|ბათუმ|батуми/i;
 export const USER_DETAIL_LABEL_RE =
   /^(?:User|Customer|Receiver Client|Subuser|Trustee|მომხმარებელი|მიმღები მომხმარებელი|ქვემომხმარებელი|მინდობილი პირი)(?:\s*[/|]\s*(?:User|Customer|Receiver Client|Subuser|Trustee|მომხმარებელი|მიმღები მომხმარებელი|ქვემომხმარებელი|მინდობილი პირი))*:?$/i;
 export const SYSTEM_USER_RE =
@@ -31,8 +30,12 @@ export const OBSERVED_ATTRIBUTES = [
   'hidden',
 ];
 export const DECLARATION_MODAL_RE =
-  /add declaration|update declaration|upload invoice|ai declaration|by hand|დეკლარ|ინვოის|деклар|инвойс/i;
+  /add declaration|update declaration|upload invoice|invoice upload|ai declaration|by hand|დეკლარ|ინვოის|деклар|инвойс|загруз\S*\s+сч[её]т/i;
 export const DECLARATION_ACTION_RE = /declaration|declare\b|დეკლარ|деклар/i;
 export const DECLARATION_STATUS_RE = /^(?:Not Declared|არ არის დეკლარირებული|Не декларировано)$/i;
 export const PARCEL_DETAILS_MODAL_RE =
   /details|processes|parcel content|additional information|დეტალ|პროცეს|ამანათ|детал|процесс|посыл/i;
+
+export function isParcelsPath() {
+  return /^\/(?:en|ka|ru)\/profile\/parcels\/?$/.test(location.pathname);
+}

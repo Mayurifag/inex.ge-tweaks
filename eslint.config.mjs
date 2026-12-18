@@ -1,10 +1,9 @@
 import js from '@eslint/js';
 import globals from 'globals';
-import prettier from 'eslint-config-prettier/flat';
 
 export default [
   {
-    ignores: ['node_modules/**', 'dist/**', 'browser-data/**', '.opencode/browser-mcp-profile/**'],
+    ignores: ['dist/**', '.opencode/browser-mcp-profile/**'],
   },
   js.configs.recommended,
   {
@@ -27,5 +26,4 @@ export default [
       },
     },
   },
-  prettier,
 ];

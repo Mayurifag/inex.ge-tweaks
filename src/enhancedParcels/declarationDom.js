@@ -2,37 +2,46 @@ import {
   ACTIONS_CLASS,
   DECLARATION_ACTION_RE,
   DECLARATION_MODAL_RE,
+  isParcelsPath,
   PARCEL_DETAILS_MODAL_RE,
+  ROOT_CLASS,
   ROW_SELECTOR,
   SECTION_CLASS,
   SIDE_CLASS,
 } from './constants.js';
 import { isInteractiveTarget, normalizeText } from './dom.js';
+import { hasDeclarationInteraction, isAiAction, isDeclarationForm } from '../declarationHelper.js';
 
-const movedElements = new Set();
-const originalPositions = new WeakMap();
-let declarationRestoreBound = false;
-let declarationRowClicksBound = false;
-let declarationSubmitReloadBound = false;
-let declarationUiOpen = false;
-let declarationFormSeen = false;
-let replayingDeclarationClick = false;
+const originalPositions = new Map();
 
-export function bindDeclarationRowClicks({ isParcelsPath, getRowDeclarationButton }) {
-  if (declarationRowClicksBound) return;
+export function getRowDeclarationButton(root) {
+  const selector = 'button, [role="button"]';
+  if (root.matches(selector) && !root.matches(ROW_SELECTOR) && isDeclarationButton(root))
+    return root;
+  return [...root.querySelectorAll(selector)].find(isDeclarationButton);
+}
 
-  declarationRowClicksBound = true;
+function isDeclarationButton(button) {
+  const text = normalizeText(button.textContent);
+  return DECLARATION_ACTION_RE.test(text) && !isAiAction(text);
+}
+
+export function bindDeclarationEvents(refreshParcelDataSoon, invalidateParcelData) {
   document.addEventListener(
     'click',
     (event) => {
-      if (!isParcelsPath() || isDeclarationFormOpen()) return;
-
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target || isInteractiveTarget(target)) return;
-
+      if (!document.documentElement.classList.contains(ROOT_CLASS)) return;
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest('form')) return;
       const row = target.closest(ROW_SELECTOR);
-      const button = row && getRowDeclarationButton(row);
-      if (!button) return;
+      if (!row || isDeclarationFormOpen()) return;
+      const button = getRowDeclarationButton(row);
+      if (!button || button.matches(':disabled, [aria-disabled="true"]')) return;
+      if (button.contains(target)) {
+        restoreMovedParcelDom(row);
+        return;
+      }
+      if (isInteractiveTarget(target)) return;
 
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -40,15 +49,18 @@ export function bindDeclarationRowClicks({ isParcelsPath, getRowDeclarationButto
     },
     true,
   );
-}
-
-export function bindDeclarationEscapeDismiss(isParcelsPath) {
   document.addEventListener(
     'keydown',
     (event) => {
       if (
         event.key !== 'Escape' ||
+        event.isComposing ||
+        event.defaultPrevented ||
         !isParcelsPath() ||
+        hasDeclarationInteraction() ||
+        document.querySelector(
+          'form :is(input, textarea, select):focus, [aria-expanded="true"][role="combobox"]',
+        ) ||
         (!isDeclarationFormOpen() && !isParcelDetailsModalOpen())
       ) {
         return;
@@ -60,101 +72,53 @@ export function bindDeclarationEscapeDismiss(isParcelsPath) {
     },
     true,
   );
-}
-
-export function bindDeclarationSubmitReload() {
-  if (declarationSubmitReloadBound) return;
-
-  declarationSubmitReloadBound = true;
-  const nativeOpen = XMLHttpRequest.prototype.open;
-  const nativeSend = XMLHttpRequest.prototype.send;
-
-  XMLHttpRequest.prototype.open = function openWithDeclarationSubmitReload(method, url, ...rest) {
-    this.inexDeclarationSubmitUrl = getRequestPath(url);
-    return nativeOpen.call(this, method, url, ...rest);
-  };
-
-  XMLHttpRequest.prototype.send = function sendWithDeclarationSubmitReload(...args) {
-    if (isDeclarationSubmitUrl(this.inexDeclarationSubmitUrl)) {
-      this.addEventListener('loadend', () => {
-        const ok = this.status >= 200 && this.status < 300;
-        if (ok) reloadParcelsAfterDeclaration();
-      });
-    }
-
-    return nativeSend.apply(this, args);
-  };
-}
-
-export function bindDeclarationDomRestore({ getRowDeclarationButton, refreshParcelDataSoon }) {
-  if (declarationRestoreBound) return;
-
-  declarationRestoreBound = true;
-  document.addEventListener(
-    'click',
-    (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const control = target?.closest('button, a, [role="button"], [class*="cursor-pointer"]');
-      if (control?.closest('form')) return;
-
-      const text = normalizeText(control?.textContent || '');
-      if (DECLARATION_ACTION_RE.test(text)) {
-        if (!replayingDeclarationClick) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          openDeclarationFromRestoredRow(control, getRowDeclarationButton);
-          return;
-        }
-
-        declarationUiOpen = true;
-      }
-    },
-    true,
-  );
   document.addEventListener(
     'submit',
     (event) => {
       if (
-        event.target instanceof Element &&
-        DECLARATION_MODAL_RE.test(event.target.textContent || '')
+        isParcelsPath() &&
+        event.target instanceof HTMLFormElement &&
+        (DECLARATION_MODAL_RE.test(event.target.textContent) || isDeclarationForm(event.target))
       ) {
         restoreMovedParcelDom();
-        declarationUiOpen = false;
-        declarationFormSeen = false;
         refreshParcelDataSoon();
       }
     },
     true,
   );
-}
-
-export function enterDeclarationFormIfOpen() {
-  if (!isDeclarationFormOpen()) return false;
-
-  declarationFormSeen = true;
-  return true;
-}
-
-export function isDeclarationUiBlockingEnhancement() {
-  if (declarationUiOpen && declarationFormSeen) {
-    declarationUiOpen = false;
-    declarationFormSeen = false;
-    return false;
+  const nativeOpen = XMLHttpRequest.prototype.open;
+  function onDeclarationEnd() {
+    if (this.status < 200 || this.status >= 300) return;
+    invalidateParcelData();
+    setTimeout(() => {
+      if (isParcelsPath() && !isDeclarationFormOpen()) location.reload();
+    }, 100);
   }
-
-  return declarationUiOpen;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.removeEventListener('loadend', onDeclarationEnd);
+    const result = nativeOpen.call(this, method, url, ...rest);
+    if (!isParcelsPath() || !/^(?:POST|PUT|PATCH)$/i.test(method)) return result;
+    const request = URL.parse(url, location.href);
+    if (
+      request?.origin === location.origin &&
+      /\/front\/cabinet\/parcels\/\d+\/declare\/?$/.test(request.pathname)
+    ) {
+      this.addEventListener('loadend', onDeclarationEnd, { once: true });
+    }
+    return result;
+  };
 }
 
 export function isDeclarationFormOpen() {
   const modalText = document.getElementById('modal-root')?.textContent || '';
   if (DECLARATION_MODAL_RE.test(modalText)) return true;
 
-  return [...document.querySelectorAll('form')].some((form) =>
-    DECLARATION_MODAL_RE.test(form.textContent || ''),
+  return [...document.querySelectorAll('form')].some(
+    (form) => DECLARATION_MODAL_RE.test(form.textContent) || isDeclarationForm(form),
   );
 }
 
-export function isParcelDetailsModalOpen() {
+function isParcelDetailsModalOpen() {
   return [...document.querySelectorAll('div[class*="fixed"][class*="inset-0"]')].some(
     (element) =>
       element instanceof HTMLElement &&
@@ -166,16 +130,18 @@ export function isParcelDetailsModalOpen() {
 export function moveElement(element, parent) {
   if (!element || !parent || element.parentElement === parent) return;
 
-  rememberMovedElement(element);
+  if (!originalPositions.has(element)) {
+    originalPositions.set(element, {
+      parent: element.parentNode,
+      nextSibling: element.nextSibling,
+    });
+  }
   parent.append(element);
 }
 
 export function restoreMovedParcelDom(scope = document) {
-  for (const element of [...movedElements]) {
-    if (scope !== document && !scope?.contains(element)) continue;
-
-    const position = originalPositions.get(element);
-    movedElements.delete(element);
+  for (const [element, position] of [...originalPositions].reverse()) {
+    if (scope !== document && !scope.contains(element)) continue;
     originalPositions.delete(element);
     if (!position?.parent?.isConnected || !element.isConnected) continue;
 
@@ -194,56 +160,9 @@ export function restoreMovedParcelDom(scope = document) {
 }
 
 export function pruneMovedElements() {
-  for (const element of [...movedElements]) {
-    const position = originalPositions.get(element);
+  for (const [element, position] of originalPositions) {
     if (element.isConnected && position?.parent?.isConnected) continue;
 
-    movedElements.delete(element);
     originalPositions.delete(element);
-  }
-}
-
-function openDeclarationFromRestoredRow(control, getRowDeclarationButton) {
-  const row = control?.closest(ROW_SELECTOR);
-  if (!row) return;
-
-  restoreMovedParcelDom(row);
-
-  const button = getRowDeclarationButton(row);
-  if (!button) return;
-
-  declarationUiOpen = true;
-  replayingDeclarationClick = true;
-  try {
-    button.click();
-  } finally {
-    replayingDeclarationClick = false;
-  }
-}
-
-function rememberMovedElement(element) {
-  if (!element || originalPositions.has(element)) return;
-
-  originalPositions.set(element, {
-    parent: element.parentNode,
-    nextSibling: element.nextSibling,
-  });
-  movedElements.add(element);
-}
-
-function isDeclarationSubmitUrl(url) {
-  return /\/front\/cabinet\/parcels\/\d+\/declare$/.test(url);
-}
-
-function reloadParcelsAfterDeclaration() {
-  setTimeout(() => location.reload(), 100);
-}
-
-function getRequestPath(value) {
-  try {
-    const url = new URL(value, location.href);
-    return `${url.pathname}${url.search}`;
-  } catch {
-    return value;
   }
 }

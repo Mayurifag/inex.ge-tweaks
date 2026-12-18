@@ -11,30 +11,18 @@ export function mergeOriginInfo(...items) {
   return origin;
 }
 
-export function mergeCountryInfo(...items) {
-  const origin = {};
-
-  for (const item of items) {
-    origin.countryCode ||= item?.countryCode || '';
-    origin.countryName ||= item?.countryName || '';
-  }
-
-  return origin;
-}
-
 export function hasOriginInfo(origin) {
   return Boolean(
     origin?.countryCode || origin?.countryName || origin?.transportName || origin?.transportType,
   );
 }
 
-export function getOriginLabel(origin) {
+export function getOriginLabel(origin, transportType) {
   const flag = getCountryFlag(origin);
-  const transport = getTransportEmoji(getOriginTransportType(origin));
+  const transport = getTransportEmoji(transportType);
   if (flag || transport) return [flag, transport].filter(Boolean).join(' ');
 
-  const labels = { air: 'Air', road: 'Road', sea: 'Sea' };
-  return labels[getOriginTransportType(origin)] || origin.transportName || '';
+  return origin.transportName || '';
 }
 
 export function getOriginTransportType(origin) {

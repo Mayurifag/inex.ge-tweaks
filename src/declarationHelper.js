@@ -1,5 +1,14 @@
 import { GM_addStyle } from '$';
 import { getCountryFromText } from './countries.js';
+import {
+  DECLARATION_ACTION_RE,
+  DECLARATION_MODAL_RE,
+  isParcelsPath,
+  ORIGIN_ATTRIBUTE,
+  ROW_SELECTOR,
+} from './enhancedParcels/constants.js';
+import { normalizeText } from './enhancedParcels/dom.js';
+import { getAccessToken, getAuthorization, getAuthorType, getJwtSubject } from './session.js';
 
 const COUNTRY_DEFAULTS = {
   CN: { currency: 'CNY', origin: 'taobao.com' },
@@ -26,26 +35,25 @@ const CURRENCY_PATTERNS = {
   GEL: /gel|lari|₾|ლარ|лари/i,
 };
 
-const AI_DECLARATION_RE = /\bai\b.*declar|declar.*\bai\b|ai-declaration|ხელოვნურ|искусствен/i;
-const UPLOAD_INVOICE_RE =
-  /upload invoice|invoice upload|ატვირთეთ ინვოისი|ინვოისის ატვირთვა|загруз.*инвойс|загруз.*счет/i;
-const GENERATE_INVOICE_RE = /generate|გენერირება|დამუშავება|сгенер|обработ/i;
 const AI_INVOICE_FLOW_RE =
-  /\bai\b|ai declaration|processing invoice|process invoice|generate|ხელოვნურ|გენერირება|დამუშავება|искусствен|обработ|сгенер/i;
-const MANUAL_INVOICE_RE = /by hand|manual|manually|ხელით|ручн/i;
-const DECLARATION_FORM_RE =
-  /sender origin|origin site|total amount|item cost|quantity|category|currency|გამომგზავნ|ჯამური|რაოდენობა|კატეგორია|ვალუტა|ღირებულება|отправител|общая стоимость|колич|категор|валют|стоимость|цена/i;
-const DECLARATION_CLICK_RE = /declaration|declare\b|დეკლარ|деклар/i;
+  /\bai\b|processing invoice|process invoice|generate|ხელოვნურ|გენერირება|დამუშავება|искусствен|обработ|сгенер/i;
+const MANUAL_INVOICE_RE = /by hand|manual|ხელით|ручн/i;
 const CATEGORY_RE = /category|კატეგორია|категор/i;
 const CURRENCY_RE = /currency|ვალუტა|валют/i;
 const QUANTITY_RE = /quantity|რაოდენობა|колич/i;
 const TOTAL_AMOUNT_RE = /order total amount|total amount|ჯამური|общая/i;
 const ITEM_COST_RE = /item cost|cost|ღირებულება|стоимость|цена/i;
 const SENDER_ORIGIN_RE = /sender origin|origin site|website|საიტი|გამომგზავნ|отправител|сайт/i;
-const OTHER_RE = /other|uncertain|unknown|სხვა|გაურკვეველი|უცნობი|другое|прочее|неизвест/i;
+const OTHER_RE =
+  /^(?:other\b|uncertain\b|unknown\b|სხვა|გაურკვეველი|უცნობი|другое|прочее|неизвест)/i;
 const REMEMBERED_COUNTRY_TTL = 10_000;
 const HIDDEN_AI_ATTRIBUTE = 'data-inex-ai-hidden';
 const CATEGORY_STYLE = `
+[data-inex-auto-total],
+[data-inex-ai-hidden] {
+  display: none !important;
+}
+
 .custom-select[data-inex-category-label] {
   position: relative;
 }
@@ -63,7 +71,7 @@ const CATEGORY_STYLE = `
   bottom: 0.45rem;
   left: 1rem;
   overflow: hidden;
-  color: var(--inex-category-label-color, currentColor);
+  color: currentColor;
   font-size: 0.875rem;
   line-height: 1.25rem;
   text-overflow: ellipsis;
@@ -72,56 +80,41 @@ const CATEGORY_STYLE = `
 }
 `;
 
-let observer;
+const declarationObserver = new MutationObserver(scheduleDeclarationHelper);
 let helperTimer;
-let categoryStylesInjected = false;
-let categoryTranslationsLoading;
+let categoriesRequested = false;
 let lastCountryCode = '';
 let lastCountryRememberedAt = 0;
-let userInteractionBound = false;
 let activeDeclarationForm;
-let userInteractedWithActiveForm = false;
+const editedForms = new WeakSet();
 let lastDeclarationFormInteractionAt = 0;
 const clickedManualButtons = new WeakSet();
 const defaultedFields = new WeakSet();
+const automaticTotals = new WeakMap();
 const selectAttempts = new WeakMap();
+let pendingSelect;
 const categoryTranslations = new Map([['გაურკვეველი კატეგორია', 'Unknown category']]);
 
 export function applyDeclarationHelper() {
-  injectCategoryStyles();
+  GM_addStyle(CATEGORY_STYLE);
   bindDeclarationClicks();
   bindDeclarationUserInteractions();
-  onReady(() => {
-    observeDeclarationDom();
-    scheduleDeclarationHelper();
-  });
 }
 
-function onReady(callback) {
-  if (document.body) {
-    callback();
+export function updateDeclarationHelper() {
+  if (!isParcelsPath() || !document.body) {
+    declarationObserver.disconnect();
+    activeDeclarationForm = undefined;
+    lastCountryCode = '';
+    lastDeclarationFormInteractionAt = 0;
     return;
   }
-
-  document.addEventListener('DOMContentLoaded', callback, { once: true });
-}
-
-function isParcelsPath() {
-  return /^\/(?:en|ka|ru)\/profile\/parcels\/?$/.test(window.location.pathname);
-}
-
-function observeDeclarationDom() {
-  if (observer || !document.body) return;
-
-  observer = new MutationObserver(scheduleDeclarationHelper);
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true,
-  });
+  declarationObserver.observe(document.body, { childList: true, subtree: true });
+  scheduleDeclarationHelper();
 }
 
 function scheduleDeclarationHelper() {
-  if (helperTimer) return;
+  if (helperTimer || !isParcelsPath()) return;
 
   helperTimer = setTimeout(() => {
     helperTimer = undefined;
@@ -133,19 +126,19 @@ function bindDeclarationClicks() {
   document.addEventListener(
     'click',
     (event) => {
+      if (!isParcelsPath()) return;
       const target = event.target instanceof Element ? event.target : null;
       const control = target?.closest('button, a, [role="button"], [class*="cursor-pointer"]');
       if (!(control instanceof HTMLElement)) return;
 
       const text = normalizeText(control.textContent || '');
-      if (isParcelsPath() && AI_INVOICE_FLOW_RE.test(text) && !MANUAL_INVOICE_RE.test(text)) {
+      if (isAiAction(text) && isInvoiceControl(control, text)) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        hideAiDeclarationButtons(getDeclarationRoot());
         return;
       }
 
-      if (isParcelsPath() && DECLARATION_CLICK_RE.test(text)) {
+      if (DECLARATION_ACTION_RE.test(text) && !control.closest('form')) {
         rememberCountryFrom(control);
         scheduleDeclarationHelper();
       }
@@ -157,50 +150,45 @@ function bindDeclarationClicks() {
 function enhanceDeclarationSetup() {
   if (!isParcelsPath()) return;
 
-  const root = getDeclarationRoot();
-
-  hideAiDeclarationButtons(root);
-  clickManualInvoice(root);
-
-  const form = getDeclarationForm(root);
+  const modal = document.getElementById('modal-root');
+  const root = modal?.textContent.trim()
+    ? modal
+    : [...document.querySelectorAll('[role="dialog"], [class*="fixed"][class*="inset-0"]')].find(
+        (dialog) => DECLARATION_MODAL_RE.test(dialog.textContent),
+      );
+  const form = [...(root || document).querySelectorAll('form')].find(isDeclarationForm);
+  if (root || form) enhanceInvoiceControls(root || form, form);
+  if (form && form !== activeDeclarationForm) loadCategoryTranslations();
+  activeDeclarationForm = form;
   if (!form) return;
-  setActiveDeclarationForm(form);
-  loadCategoryTranslations();
   translateCategorySelects(form);
   translateVisibleCategoryOptions();
-  fillQuantityDefaults(form);
-  syncAmountFields(form);
-  defaultCustomSelect(form, CATEGORY_RE, OTHER_RE, 'other', true);
-  if (shouldLeaveFormAlone()) return;
+  const fields = getDeclarationFields(form);
+  fillQuantityDefaults(fields.quantities);
+  syncTotalFromItems(fields);
+  if (shouldLeaveFormAlone(form)) return;
 
   const countryCode = detectCountryCode(form);
   const defaults = COUNTRY_DEFAULTS[countryCode] || {};
 
-  fillSenderOrigin(form, defaults.origin);
-  defaultCustomSelect(
-    form,
-    CURRENCY_RE,
-    getCurrencyOptionPattern(defaults.currency),
-    defaults.currency,
-  );
-}
-
-function injectCategoryStyles() {
-  if (categoryStylesInjected) return;
-
-  categoryStylesInjected = true;
-  GM_addStyle(CATEGORY_STYLE);
+  fillSenderOrigin(fields.sender, defaults.origin);
+  defaultCustomSelect(form, CATEGORY_RE, OTHER_RE);
+  defaultCustomSelect(form, CURRENCY_RE, getCurrencyOptionPattern(defaults.currency));
 }
 
 function loadCategoryTranslations() {
-  if (categoryTranslationsLoading) return categoryTranslationsLoading;
-
-  categoryTranslationsLoading = fetch('/api/v1/front/cabinet/hs-categories', {
+  if (categoriesRequested) return;
+  categoriesRequested = true;
+  fetch('/api/v1/front/cabinet/hs-categories', {
     headers: getCategoryHeaders(),
   })
     .then((response) => (response.ok ? response.json() : null))
     .then((payload) => {
-      for (const item of payload?.data || []) {
+      if (!payload?.data?.length) {
+        categoriesRequested = false;
+        return;
+      }
+      for (const item of payload.data) {
         const attributes = item.attributes || {};
         const translation = normalizeText(attributes.originalTextEn || '');
         if (!translation) continue;
@@ -212,41 +200,25 @@ function loadCategoryTranslations() {
       }
       scheduleDeclarationHelper();
     })
-    .catch(() => {});
-
-  return categoryTranslationsLoading;
+    .catch(() => {
+      categoriesRequested = false;
+    });
 }
 
 function getCategoryHeaders() {
-  const token =
-    localStorage.getItem('accessToken') || sessionStorage.getItem('session_accessToken');
-  const tokenType =
-    localStorage.getItem('tokenType') || sessionStorage.getItem('session_tokenType') || 'Bearer';
+  const token = getAccessToken();
   const headers = {
     'accept-language': 'ka',
-    'author-type': localStorage.getItem('chosenUserType') || 'User',
+    'author-type': getAuthorType(),
   };
 
   if (token) {
     const authorId = getJwtSubject(token);
-    headers.authorization = `${tokenType} ${token}`;
+    headers.authorization = getAuthorization(token);
     if (authorId) headers['author-id'] = authorId;
   }
 
   return headers;
-}
-
-function getJwtSubject(token) {
-  try {
-    const payload = token.split('.')[1] || '';
-    const base64 = payload
-      .replace(/-/g, '+')
-      .replace(/_/g, '/')
-      .padEnd(Math.ceil(payload.length / 4) * 4, '=');
-    return JSON.parse(atob(base64)).sub || '';
-  } catch {
-    return '';
-  }
 }
 
 function translateCategorySelects(form) {
@@ -265,136 +237,85 @@ function translateCategorySelect(select) {
   }
 
   select.dataset.inexCategoryLabel = translation;
-  select.style.removeProperty('--inex-category-label-color');
 }
 
 function translateVisibleCategoryOptions() {
   for (const option of document.querySelectorAll('li span')) {
-    if (!(option instanceof HTMLElement) || !isVisible(option)) continue;
-
-    const original = option.dataset.inexCategoryOriginal || normalizeText(option.textContent || '');
+    const original = normalizeText(option.textContent);
     const translation = categoryTranslations.get(original);
-    if (!translation) continue;
+    if (!translation || !isVisible(option)) continue;
 
-    option.dataset.inexCategoryOriginal = original;
     option.title = original;
-    if (normalizeText(option.textContent || '') !== translation) option.textContent = translation;
+    if (original !== translation) option.textContent = translation;
   }
 }
 
 function bindDeclarationUserInteractions() {
-  if (userInteractionBound) return;
-
-  userInteractionBound = true;
-  document.addEventListener('pointerdown', markDeclarationUserInteraction, true);
-  document.addEventListener('keydown', markDeclarationUserInteraction, true);
-  document.addEventListener('input', syncTotalFromItemInput, true);
-  document.addEventListener('input', markDeclarationUserInteraction, true);
-  document.addEventListener('click', syncActiveDeclarationFormAfterClick, true);
-}
-
-function syncTotalFromItemInput(event) {
-  if (event.isTrusted === false) return;
-
-  const target = event.target instanceof Element ? event.target : null;
-  const form = target?.closest('form');
-  if (!form || !DECLARATION_FORM_RE.test(normalizeText(form.textContent || ''))) return;
-
-  const itemFields = [
-    ...getFieldsByLabel(form, QUANTITY_RE),
-    ...getFieldsByLabel(form, ITEM_COST_RE),
-  ];
-  if (itemFields.includes(target)) syncTotalFromItems(form);
-}
-
-function syncActiveDeclarationFormAfterClick(event) {
-  if (event.isTrusted === false || !activeDeclarationForm?.isConnected) return;
-
-  scheduleDeclarationHelper();
-  setTimeout(scheduleDeclarationHelper, 300);
+  for (const type of ['pointerdown', 'keydown', 'input', 'click']) {
+    document.addEventListener(type, markDeclarationUserInteraction, true);
+  }
 }
 
 function markDeclarationUserInteraction(event) {
-  if (event.isTrusted === false) return;
+  if (!event.isTrusted || !isParcelsPath()) return;
 
   const target = event.target instanceof Element ? event.target : null;
-  const form = target?.closest('form');
-  if (!form) return;
-  if (!DECLARATION_FORM_RE.test(normalizeText(form.textContent || ''))) return;
+  const form =
+    target?.closest('form') || (activeDeclarationForm?.isConnected && activeDeclarationForm);
+  if (!form || !isDeclarationForm(form)) return;
 
-  activeDeclarationForm = form;
-  userInteractedWithActiveForm = true;
+  editedForms.add(form);
   lastDeclarationFormInteractionAt = Date.now();
+  if (event.type === 'input') {
+    defaultedFields.add(target);
+    const fields = getDeclarationFields(form);
+    if (fields.quantities.includes(target) || fields.costs.includes(target))
+      syncTotalFromItems(fields);
+  }
   scheduleDeclarationHelper();
-  setTimeout(scheduleDeclarationHelper, 300);
+  if (event.type === 'click') setTimeout(scheduleDeclarationHelper, 300);
 }
 
-function setActiveDeclarationForm(form) {
-  if (form === activeDeclarationForm) return;
-
-  activeDeclarationForm = form;
-  userInteractedWithActiveForm = Date.now() - lastDeclarationFormInteractionAt < 5000;
+function shouldLeaveFormAlone(form) {
+  return editedForms.has(form) || Date.now() - lastDeclarationFormInteractionAt < 5000;
 }
 
-function shouldLeaveFormAlone() {
-  return userInteractedWithActiveForm || Date.now() - lastDeclarationFormInteractionAt < 5000;
+export function isAiAction(text) {
+  return AI_INVOICE_FLOW_RE.test(text) && !MANUAL_INVOICE_RE.test(text);
 }
 
-function getDeclarationRoot() {
-  const modalRoot = document.getElementById('modal-root');
-  if (modalRoot && normalizeText(modalRoot.textContent || '')) return modalRoot;
-
-  return document.body;
+function isInvoiceControl(control, text) {
+  if (DECLARATION_ACTION_RE.test(text) && control.closest(ROW_SELECTOR)) return true;
+  const form = control.closest('form');
+  if (form && isDeclarationForm(form)) return true;
+  const dialog = control.closest(
+    '#modal-root, [role="dialog"], [class*="fixed"][class*="inset-0"]',
+  );
+  return dialog && DECLARATION_MODAL_RE.test(dialog.textContent);
 }
 
-function hideAiDeclarationButtons(root) {
-  for (const button of getButtons(root)) {
-    const text = normalizeText(button.textContent || '');
-    if (!AI_DECLARATION_RE.test(text) && !AI_INVOICE_FLOW_RE.test(text)) continue;
-    if (MANUAL_INVOICE_RE.test(text)) continue;
-
-    button.remove();
-  }
-
-  for (const element of [...root.querySelectorAll('*')]) {
-    if (element.children.length || !(element instanceof HTMLElement)) continue;
-    if (isFormControl(element)) continue;
-
-    const text = normalizeText(element.textContent || '');
-    if (element.getAttribute(HIDDEN_AI_ATTRIBUTE) === text) continue;
-    if (!AI_DECLARATION_RE.test(text) && !AI_INVOICE_FLOW_RE.test(text)) continue;
-    if (MANUAL_INVOICE_RE.test(text)) continue;
-
-    element.style.setProperty('display', 'none', 'important');
-    element.setAttribute('aria-hidden', 'true');
-    element.setAttribute(HIDDEN_AI_ATTRIBUTE, text);
+export function updateRowInvoiceControls(row) {
+  for (const button of row.querySelectorAll('button, [role="button"]')) {
+    const text = normalizeText(button.textContent);
+    button.toggleAttribute(
+      HIDDEN_AI_ATTRIBUTE,
+      DECLARATION_ACTION_RE.test(text) && isAiAction(text),
+    );
   }
 }
 
-function isFormControl(element) {
-  return element.matches('input, textarea, select, option, [contenteditable="true"]');
-}
-
-function clickManualInvoice(root) {
-  const modalText = normalizeText(root.textContent || '');
-  const buttons = getButtons(root);
-  const hasInvoiceFlow =
-    UPLOAD_INVOICE_RE.test(modalText) ||
-    buttons.some((button) => {
-      const text = normalizeText(button.textContent || '');
-      return MANUAL_INVOICE_RE.test(text) || GENERATE_INVOICE_RE.test(text);
-    });
-  if (!hasInvoiceFlow || getDeclarationForm(root)) return;
-
-  for (const button of buttons) {
-    if (!GENERATE_INVOICE_RE.test(normalizeText(button.textContent || ''))) continue;
-
-    button.style.setProperty('display', 'none', 'important');
-    button.setAttribute('aria-hidden', 'true');
+function enhanceInvoiceControls(root, form) {
+  if (!form && !DECLARATION_MODAL_RE.test(root.textContent)) return;
+  for (const element of root.querySelectorAll('*')) {
+    if (!(element instanceof HTMLElement)) continue;
+    if (element.children.length && !element.matches('button, a, [role="button"]')) continue;
+    if (element.matches('input, textarea, select, option, [contenteditable="true"]')) continue;
+    const text = normalizeText(element.textContent);
+    element.toggleAttribute(HIDDEN_AI_ATTRIBUTE, isAiAction(text));
   }
-
-  const manualButton = buttons.find(
-    (button) => MANUAL_INVOICE_RE.test(button.textContent || '') && isVisible(button),
+  if (form) return;
+  const manualButton = [...root.querySelectorAll('button, a, [role="button"]')].find(
+    (button) => MANUAL_INVOICE_RE.test(button.textContent) && canAutoClick(button),
   );
   if (manualButton && !clickedManualButtons.has(manualButton)) {
     clickedManualButtons.add(manualButton);
@@ -402,14 +323,24 @@ function clickManualInvoice(root) {
   }
 }
 
-function getDeclarationForm(root) {
-  return [...root.querySelectorAll('form')].find((form) =>
-    DECLARATION_FORM_RE.test(normalizeText(form.textContent || '')),
+export function hasDeclarationInteraction() {
+  return activeDeclarationForm?.isConnected && editedForms.has(activeDeclarationForm);
+}
+
+export function isDeclarationForm(form) {
+  const text = normalizeText(form.textContent);
+  return (
+    (QUANTITY_RE.test(text) && ITEM_COST_RE.test(text)) ||
+    (SENDER_ORIGIN_RE.test(text) && (CURRENCY_RE.test(text) || CATEGORY_RE.test(text))) ||
+    (DECLARATION_MODAL_RE.test(form.closest('#modal-root, [role="dialog"]')?.textContent || text) &&
+      [CATEGORY_RE, CURRENCY_RE, QUANTITY_RE, TOTAL_AMOUNT_RE, ITEM_COST_RE, SENDER_ORIGIN_RE].some(
+        (pattern) => pattern.test(text),
+      ))
   );
 }
 
-function fillQuantityDefaults(form) {
-  for (const input of getFieldsByLabel(form, QUANTITY_RE)) {
+function fillQuantityDefaults(quantities) {
+  for (const input of quantities) {
     if (defaultedFields.has(input)) continue;
 
     defaultedFields.add(input);
@@ -419,11 +350,8 @@ function fillQuantityDefaults(form) {
   }
 }
 
-function fillSenderOrigin(form, origin) {
-  if (!origin) return;
-
-  const input = getFieldsByLabel(form, SENDER_ORIGIN_RE)[0];
-  if (!input || defaultedFields.has(input)) return;
+function fillSenderOrigin(input, origin) {
+  if (!origin || !input || defaultedFields.has(input)) return;
 
   defaultedFields.add(input);
   if (getFieldValue(input)) return;
@@ -431,36 +359,39 @@ function fillSenderOrigin(form, origin) {
   setFieldValue(input, origin);
 }
 
-function syncAmountFields(form) {
-  hideTotalAmountField(form);
-  syncTotalFromItems(form);
-}
-
-function hideTotalAmountField(form) {
-  const total = getFieldsByLabel(form, TOTAL_AMOUNT_RE)[0];
-  const wrapper = total && getFieldWrapper(total);
-  if (!wrapper) return;
-
-  wrapper.style.setProperty('display', 'none', 'important');
-  wrapper.setAttribute('aria-hidden', 'true');
-}
-
-function syncTotalFromItems(form) {
-  const total = getFieldsByLabel(form, TOTAL_AMOUNT_RE)[0];
+function syncTotalFromItems({ total, costs, quantities }) {
   if (!total) return;
-
-  const sum = getFieldsByLabel(form, ITEM_COST_RE).reduce((result, itemCost, index) => {
-    const quantity = getFieldsByLabel(form, QUANTITY_RE)[index];
-    const cost = parseAmount(getFieldValue(itemCost));
-    if (!Number.isFinite(cost)) return result;
-
-    return result + cost * (parseAmount(getFieldValue(quantity)) || 1);
-  }, 0);
-
-  if (!sum) return;
-
-  const totalValue = formatAmount(sum);
-  if (getFieldValue(total) === totalValue) return;
+  const previous = automaticTotals.get(total);
+  if (
+    defaultedFields.has(total) ||
+    total.readOnly ||
+    total.matches(':disabled') ||
+    !costs.length ||
+    (quantities.length && quantities.length !== costs.length)
+  ) {
+    previous?.wrapper?.removeAttribute('data-inex-auto-total');
+    return;
+  }
+  let sum = 0;
+  for (const [index, item] of costs.entries()) {
+    const cost = parseAmount(getFieldValue(item));
+    const quantity = quantities.length ? parseAmount(getFieldValue(quantities[index])) : 1;
+    sum += cost * quantity;
+  }
+  const totalValue = Number.isFinite(sum) ? formatAmount(sum) : '';
+  const current = getFieldValue(total);
+  if (
+    current !== previous?.value &&
+    !isBlankOrZero(total) &&
+    parseAmount(current) !== Number(totalValue)
+  ) {
+    previous?.wrapper?.removeAttribute('data-inex-auto-total');
+    return;
+  }
+  const wrapper = getFieldWrapper(total);
+  wrapper?.toggleAttribute('data-inex-auto-total', !!totalValue);
+  automaticTotals.set(total, { value: totalValue, wrapper });
+  if (current === totalValue) return;
 
   setFieldValue(total, totalValue);
 }
@@ -471,11 +402,12 @@ function getFieldWrapper(field) {
   while (current && current !== field.form && current !== document.body) {
     const text = normalizeText(current.textContent || '');
     const fieldCount = current.querySelectorAll('input, textarea, .custom-select').length;
-    if (TOTAL_AMOUNT_RE.test(text) && fieldCount <= 1) return current;
+    if (fieldCount > 1) break;
+    if (TOTAL_AMOUNT_RE.test(text)) return current;
     current = current.parentElement;
   }
 
-  return field.parentElement;
+  return null;
 }
 
 function parseAmount(value) {
@@ -493,41 +425,38 @@ function formatAmount(value) {
 }
 
 function defaultCustomSelect(form, labelPattern, optionPattern) {
-  if (!optionPattern) return;
+  if (!optionPattern || pendingSelect) return;
 
   for (const select of findCustomSelects(form, labelPattern)) {
-    defaultSingleCustomSelect(select, optionPattern);
-  }
-}
+    const input = select.querySelector('input');
+    const trigger = select.firstElementChild;
+    if (!input || input.matches(':disabled') || getFieldValue(input) || !canAutoClick(trigger))
+      continue;
+    const attempts = selectAttempts.get(select) || 0;
+    if (attempts >= 6) continue;
 
-function defaultSingleCustomSelect(select, optionPattern) {
-  const input = select.querySelector('input');
-  const currentValue = getFieldValue(input);
-  const hasError = !!select.parentElement?.querySelector('[class*="text-error"]');
-  if (shouldLeaveFormAlone()) return;
-  if (currentValue && optionPattern.test(currentValue) && !hasError) return;
-
-  const attempts = selectAttempts.get(select) || 0;
-  if (attempts >= 6) return;
-
-  selectAttempts.set(select, attempts + 1);
-  const trigger = select.firstElementChild;
-  if (!(trigger instanceof HTMLElement)) return;
-
-  trigger.click();
-  setTimeout(() => clickSelectOption(select, optionPattern), 120);
-}
-
-function clickSelectOption(select, optionPattern) {
-  if (!select.isConnected || shouldLeaveFormAlone()) return;
-
-  const option = getVisibleSelectOption(optionPattern);
-  if (!option) {
-    scheduleDeclarationHelper();
+    pendingSelect = select;
+    selectAttempts.set(select, attempts + 1);
+    const visibleMenus = new Set(
+      [...document.querySelectorAll('ul, ol, [role="listbox"], [cmdk-list]')].filter(isVisible),
+    );
+    trigger.click();
+    setTimeout(() => {
+      pendingSelect = undefined;
+      if (
+        !isParcelsPath() ||
+        !input.isConnected ||
+        input.matches(':disabled') ||
+        form !== activeDeclarationForm ||
+        shouldLeaveFormAlone(form)
+      )
+        return;
+      if (!getFieldValue(input))
+        getVisibleSelectOption(select, optionPattern, visibleMenus)?.click();
+      scheduleDeclarationHelper();
+    }, 120);
     return;
   }
-
-  option.click();
 }
 
 function findCustomSelects(form, labelPattern) {
@@ -536,52 +465,69 @@ function findCustomSelects(form, labelPattern) {
   );
 }
 
-function getVisibleSelectOption(optionPattern) {
-  return [
-    ...document.querySelectorAll('button, [role="option"], [cmdk-item], [data-value], li, div'),
-  ]
-    .filter(isVisible)
-    .filter((element) => optionPattern.test(getOptionText(element)))
-    .sort((a, b) => getOptionText(a).length - getOptionText(b).length)[0];
+function getVisibleSelectOption(select, pattern, visibleMenus) {
+  const controls =
+    select.getAttribute('aria-controls') ||
+    select.querySelector('[aria-controls]')?.getAttribute('aria-controls');
+  const menu = controls && document.getElementById(controls);
+  const options = (menu || document).querySelectorAll(
+    '[role="option"], [cmdk-item], li, [data-value]',
+  );
+  for (const option of options) {
+    if (option.closest('.custom-select') && !select.contains(option)) continue;
+    if (!menu && !select.contains(option)) {
+      const list = option.closest('[role="listbox"], [cmdk-list], ul, ol');
+      if (!list || visibleMenus.has(list)) continue;
+    }
+    if (option.querySelector('a, button:not([type="button"])')) continue;
+    const values = [
+      option.textContent,
+      option.getAttribute('data-value'),
+      option.getAttribute('value'),
+    ];
+    if (values.some((value) => value && pattern.test(normalizeText(value))) && canAutoClick(option))
+      return option;
+  }
 }
 
-function getOptionText(element) {
-  return normalizeText(
-    [element.textContent, element.getAttribute('data-value'), element.getAttribute('value')]
-      .filter(Boolean)
-      .join(' '),
-  );
+function canAutoClick(element) {
+  if (!(element instanceof HTMLElement)) return false;
+  if (element.closest(':disabled, [aria-disabled="true"], a[href]')) return false;
+  const control = element.closest('button, input');
+  if (control?.form && ['submit', 'reset', 'image'].includes(control.type)) return false;
+  return isVisible(element);
 }
 
 function getCurrencyOptionPattern(currency) {
   if (!currency) return null;
 
-  const knownPattern = CURRENCY_PATTERNS[currency];
-  return knownPattern
-    ? new RegExp(`^\\s*(?:${currency}|${knownPattern.source})\\s*$`, 'i')
-    : new RegExp(`^\\s*${currency}\\s*$`, 'i');
+  return new RegExp(`^(?:${CURRENCY_PATTERNS[currency].source})$`, 'i');
 }
 
-function getFieldsByLabel(root, labelPattern) {
-  const fields = new Set();
-
-  for (const field of root.querySelectorAll('input, textarea')) {
+function getDeclarationFields(form) {
+  const fields = { quantities: [], costs: [] };
+  for (const field of form.querySelectorAll('input, textarea')) {
+    if (
+      field.closest('.custom-select') ||
+      !['text', 'number', 'url', 'tel', 'textarea'].includes(field.type)
+    )
+      continue;
     const text = getFieldContextText(field);
-    if (labelPattern.test(text)) fields.add(field);
+    if (TOTAL_AMOUNT_RE.test(text)) fields.total ??= field;
+    else if (QUANTITY_RE.test(text)) fields.quantities.push(field);
+    else if (ITEM_COST_RE.test(text)) fields.costs.push(field);
+    else if (SENDER_ORIGIN_RE.test(text)) fields.sender ??= field;
   }
-
-  return [...fields];
+  return fields;
 }
 
 function getFieldContextText(field) {
-  const id = field.getAttribute('id');
-  const label = id ? field.ownerDocument.querySelector(`label[for="${cssEscape(id)}"]`) : null;
   return normalizeText(
     [
       field.getAttribute('name'),
       field.getAttribute('placeholder'),
       field.getAttribute('aria-label'),
-      label?.textContent,
+      ...Array.from(field.labels, (label) => label.textContent),
       getNearestFieldContext(field),
     ]
       .filter(Boolean)
@@ -593,9 +539,10 @@ function getNearestFieldContext(field) {
   let current = field.parentElement;
 
   while (current && current !== field.form && current !== document.body) {
-    const text = normalizeText(current.textContent || '');
     const fieldCount = current.querySelectorAll('input, textarea, .custom-select').length;
-    if (text && fieldCount <= 1 && text.length <= 160) return text;
+    if (fieldCount > 1) break;
+    const text = normalizeText(current.textContent);
+    if (text && text.length <= 160) return text;
     current = current.parentElement;
   }
 
@@ -603,7 +550,7 @@ function getNearestFieldContext(field) {
 }
 
 function setFieldValue(field, value) {
-  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+  if (!field.isConnected || field.readOnly || field.matches(':disabled')) return;
 
   const prototype =
     field instanceof HTMLTextAreaElement
@@ -627,19 +574,11 @@ function getFieldValue(field) {
 }
 
 function isBlankOrZero(field) {
-  return /^\s*(?:0+)?\s*$/.test(getFieldValue(field));
-}
-
-function getButtons(root) {
-  return [...root.querySelectorAll('button, a, [role="button"]')].filter(
-    (button) => button instanceof HTMLElement,
-  );
+  return /^(?:0+(?:[.,]0*)?)?$/.test(getFieldValue(field));
 }
 
 function rememberCountryFrom(control) {
-  const row = control.closest('[data-inex-origin]');
-  const code = getCountryFromOriginAttribute(row) || getCountryFromText(row?.textContent || '');
-  lastCountryCode = code;
+  lastCountryCode = getCountryFromOriginAttribute(control.closest(ROW_SELECTOR));
   lastCountryRememberedAt = Date.now();
 }
 
@@ -658,13 +597,9 @@ function getRememberedCountryCode() {
 
 function getOnlyVisibleOriginCountry() {
   const codes = new Set(
-    [...document.querySelectorAll('[data-inex-origin]')]
+    [...document.querySelectorAll(ROW_SELECTOR)]
       .filter(isVisible)
-      .map(
-        (element) =>
-          getCountryFromOriginAttribute(element) || getCountryFromText(element.textContent || ''),
-      )
-      .filter(Boolean),
+      .map(getCountryFromOriginAttribute),
   );
 
   return codes.size === 1 ? [...codes][0] : '';
@@ -672,7 +607,7 @@ function getOnlyVisibleOriginCountry() {
 
 function getCountryFromOriginAttribute(element) {
   try {
-    const origin = JSON.parse(element?.getAttribute('data-inex-origin') || '{}');
+    const origin = JSON.parse(element?.getAttribute(ORIGIN_ATTRIBUTE) || '{}');
     return origin.countryCode || getCountryFromText(origin.countryName || '');
   } catch {
     return '';
@@ -687,14 +622,4 @@ function isVisible(element) {
   return (
     style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0
   );
-}
-
-function normalizeText(text) {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-function cssEscape(value) {
-  if (window.CSS?.escape) return CSS.escape(value);
-
-  return value.replace(/[^a-zA-Z0-9_-]/g, '\\$&');
 }

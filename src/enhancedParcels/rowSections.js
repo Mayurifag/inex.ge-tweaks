@@ -7,20 +7,27 @@ import {
 import { setTextContent } from './dom.js';
 
 const collapsedSections = new Set();
-let rowOrderCounter = 0;
-const rowOrders = new WeakMap();
 
-export function renderRowSections(rows, { getRowSortInfo, getEtaTime, scheduleEnhance }) {
+export function renderRowSections(rows, scheduleEnhance) {
   const panel =
-    rows[0]?.closest('.inex-enhanced-parcels__panel') ||
+    rows[0]?.row.closest('.inex-enhanced-parcels__panel') ||
     document.querySelector('.inex-enhanced-parcels__panel');
   if (!panel) return;
 
-  for (const row of rows) {
+  const arrived = [];
+  const active = [];
+  for (const item of rows) {
+    const { row } = item;
     if (panel.contains(row)) flattenRowAncestors(row, panel);
+    if (item.arrived) arrived.push(item);
+    else active.push(item);
   }
 
-  const sections = getRowSections([...rows].sort(compareRows));
+  active.sort((a, b) => b.eventCount - a.eventCount || a.eta - b.eta);
+  const sections = [
+    { type: 'arrived', label: 'Arrived', rows: arrived },
+    { type: 'active', label: 'In progress', rows: active },
+  ].filter((section) => section.rows.length);
   removeUnusedSectionDividers(
     panel,
     sections.map((section) => section.type),
@@ -42,51 +49,16 @@ export function renderRowSections(rows, { getRowSortInfo, getEtaTime, scheduleEn
     placeSectionDivider(panel, divider, dividerAnchor);
     dividerAnchor = divider;
     divider.style.order = String(order++);
-    for (const row of section.rows) {
+    for (const { row } of section.rows) {
       row.style.order = String(order++);
       row.classList.toggle(SECTION_COLLAPSED_CLASS, collapsed);
       orderRowDetails(row, order++, collapsed);
     }
   }
-
-  function getRowSections(sortedRows) {
-    const sections = [
-      { type: 'arrived', label: 'Arrived', rows: [] },
-      { type: 'active', label: 'In progress', rows: [] },
-    ];
-
-    for (const row of sortedRows) {
-      if (getRowSortInfo(row).arrived) {
-        sections[0].rows.push(row);
-      } else {
-        sections[1].rows.push(row);
-      }
-    }
-
-    return sections.filter((section) => section.rows.length);
-  }
-
-  function compareRows(a, b) {
-    const sortA = getRowSortInfo(a);
-    const sortB = getRowSortInfo(b);
-
-    const bucketDiff = getRowBucket(sortA) - getRowBucket(sortB);
-    if (bucketDiff) return bucketDiff;
-
-    if (sortA.arrived && sortB.arrived) return getRowOrder(a) - getRowOrder(b);
-
-    const processDiff = sortB.eventCount - sortA.eventCount;
-    if (processDiff) return processDiff;
-
-    const etaDiff = getEtaTime(sortA.info) - getEtaTime(sortB.info);
-    if (etaDiff) return etaDiff;
-
-    return getRowOrder(a) - getRowOrder(b);
-  }
 }
 
 function placeSectionDivider(parent, divider, anchor) {
-  const nextSibling = anchor?.nextSibling || parent.firstChild;
+  const nextSibling = anchor ? anchor.nextSibling : parent.firstChild;
   if (nextSibling !== divider) parent.insertBefore(divider, nextSibling);
 }
 
@@ -94,7 +66,7 @@ function flattenRowAncestors(row, root) {
   let element = row.parentElement;
 
   while (element && element !== root) {
-    element.classList.add(CONTENTS_CLASS);
+    element.classList.toggle(CONTENTS_CLASS, true);
     element = element.parentElement;
   }
 }
@@ -127,11 +99,10 @@ function getSectionDivider(parent, type, label, count, collapsed, scheduleEnhanc
       event.preventDefault();
       toggleSection(type, scheduleEnhance);
     });
-    parent.append(divider);
   }
 
   setTextContent(divider, `${label} · ${count}`);
-  divider.setAttribute('aria-expanded', String(!collapsed));
+  if (divider.ariaExpanded !== String(!collapsed)) divider.ariaExpanded = String(!collapsed);
   return divider;
 }
 
@@ -151,14 +122,4 @@ function toggleSection(type, scheduleEnhance) {
   }
 
   scheduleEnhance();
-}
-
-function getRowBucket(sortInfo) {
-  if (sortInfo.arrived) return 0;
-  return sortInfo.eventCount > 0 ? 1 : 2;
-}
-
-function getRowOrder(row) {
-  if (!rowOrders.has(row)) rowOrders.set(row, rowOrderCounter++);
-  return rowOrders.get(row);
 }

@@ -1,6 +1,6 @@
 {
   "name": "inex.ge-tweaks",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "private": true,
   "description": "Userscript tweaks for inex.ge.",
   "type": "module",
@@ -22,7 +22,6 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.17.0",
-    "eslint-config-prettier": "^10.2.0",
     "globals": "^17.15.0",
     "prettier": "^3.10.2",
     "stylelint": "^18.2.0",

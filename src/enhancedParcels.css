@@ -1,22 +1,12 @@
-html.inex-enhanced-parcels .inex-enhanced-parcels__panel,
 html.inex-enhanced-parcels .inex-enhanced-parcels__page {
   gap: 8px !important;
+  padding-right: 0 !important;
+  padding-left: 0 !important;
 }
 
 html.inex-enhanced-parcels
   :is(.inex-enhanced-parcels__page-title, .inex-enhanced-parcels__tabs-wrap) {
   display: none !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__page {
-  padding-right: 0 !important;
-  padding-left: 0 !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__tabs-wrap {
-  top: 0 !important;
-  margin-bottom: 0 !important;
-  background: var(--inex-transparent, transparent) !important;
 }
 
 html.inex-enhanced-parcels .inex-enhanced-parcels__tabs {
@@ -136,37 +126,6 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__account-id {
 html.inex-enhanced-parcels .inex-enhanced-parcels__panel :is(h1, h2, h3, h4) {
   font-size: 18px !important;
   line-height: 1.2 !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__flight {
-  padding: 4px !important;
-  border-radius: 12px !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__flight-header {
-  gap: 2px !important;
-  padding: 0 4px !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__location {
-  gap: 4px !important;
-  margin-top: 4px !important;
-  padding-right: 0 !important;
-  padding-left: 0 !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__location-header {
-  gap: 0 !important;
-  min-height: 0 !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__pickup {
-  opacity: 0.72;
-  font-size: 11px !important;
-}
-
-html.inex-enhanced-parcels .inex-enhanced-parcels__rows {
-  gap: 3px !important;
 }
 
 html.inex-enhanced-parcels .inex-enhanced-parcels__row {
@@ -499,14 +458,22 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__paid {
     width: 32px !important;
     height: 32px !important;
   }
+}
 
-  html.inex-enhanced-parcels .inex-enhanced-parcels__row {
-    grid-template-columns: 1fr;
+@media (width < 1100px) {
+  html.inex-enhanced-parcels :is(.inex-enhanced-parcels__row, .inex-enhanced-parcels__side) {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   html.inex-enhanced-parcels .inex-enhanced-parcels__side {
     grid-column: 1;
-    grid-template-columns: 1fr;
+  }
+
+  html.inex-enhanced-parcels .inex-enhanced-parcels__actions {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start !important;
   }
 
   html.inex-enhanced-parcels
@@ -522,6 +489,8 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__paid {
   }
 }
 
+html.inex-enhanced-parcels .inex-enhanced-parcels__description,
+html.inex-enhanced-parcels .inex-enhanced-parcels__row [data-inex-ai-hidden],
 html.inex-enhanced-parcels .inex-enhanced-hidden.inex-enhanced-hidden {
   display: none !important;
 }

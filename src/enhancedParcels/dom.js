@@ -1,14 +1,3 @@
-import { HIDDEN_CLASS } from './constants.js';
-
-export function onReady(callback) {
-  if (document.body) {
-    callback();
-    return;
-  }
-
-  document.addEventListener('DOMContentLoaded', callback, { once: true });
-}
-
 export function isInteractiveTarget(target) {
   return !!target.closest(
     'button, a, input, textarea, select, label, [role="button"], [role="link"], [contenteditable="true"]',
@@ -20,16 +9,16 @@ export function normalizeText(text) {
 }
 
 export function findByClasses(tag, parts, root = document) {
-  return findAllByClasses(root, parts, tag)[0] || null;
+  return root?.querySelector(classSelector(parts, tag)) ?? null;
 }
 
 export function findAllByClasses(root, parts, tag = '*') {
   if (!root) return [];
+  return [...root.querySelectorAll(classSelector(parts, tag))];
+}
 
-  return [...root.querySelectorAll(tag)].filter((element) => {
-    const className = element.getAttribute('class') || '';
-    return parts.every((part) => className.includes(part));
-  });
+function classSelector(parts, tag) {
+  return tag + parts.map((part) => `[class*="${part}"]`).join('');
 }
 
 export function findAllByText(root, pattern) {
@@ -41,14 +30,10 @@ export function findAllByText(root, pattern) {
 }
 
 export function add(element, name) {
-  element?.classList.add(`inex-enhanced-parcels__${name}`);
+  element?.classList.toggle(`inex-enhanced-parcels__${name}`, true);
   return element;
 }
 
 export function setTextContent(element, value) {
   if (element.textContent !== value) element.textContent = value;
-}
-
-export function areAllChildrenHidden(element) {
-  return [...(element?.children || [])].every((child) => child.classList.contains(HIDDEN_CLASS));
 }

@@ -6,17 +6,18 @@ import {
   GM_unregisterMenuCommand,
 } from '$';
 import enhancedParcelsCss from './enhancedParcels.css?raw';
+import { updateRowInvoiceControls } from './declarationHelper.js';
+import { getAccessToken, getAuthorType, getJwtSubject } from './session.js';
 import {
   ACTIONS_CLASS,
   ARRIVED_RE,
-  BATUMI_RE,
-  DECLARATION_ACTION_RE,
   DECLARATION_STATUS_RE,
   DESCRIPTION_ATTRIBUTE,
   DETAIL_USER_FIELD_ATTRIBUTE,
   FILTER_STORAGE_KEY,
   GROUP_SELECTOR,
   HIDDEN_CLASS,
+  isParcelsPath,
   OBSERVED_ATTRIBUTES,
   ORIGIN_ATTRIBUTE,
   ROOT_CLASS,
@@ -30,24 +31,19 @@ import {
   USER_DETAIL_LABEL_RE,
 } from './enhancedParcels/constants.js';
 import {
-  bindDeclarationDomRestore,
-  bindDeclarationEscapeDismiss,
-  bindDeclarationRowClicks,
-  bindDeclarationSubmitReload,
-  enterDeclarationFormIfOpen,
+  bindDeclarationEvents,
+  getRowDeclarationButton,
   isDeclarationFormOpen,
-  isDeclarationUiBlockingEnhancement,
   moveElement,
   pruneMovedElements,
+  restoreMovedParcelDom,
 } from './enhancedParcels/declarationDom.js';
 import {
   add,
-  areAllChildrenHidden,
   findAllByClasses,
   findAllByText,
   findByClasses,
   normalizeText,
-  onReady,
   setTextContent,
 } from './enhancedParcels/dom.js';
 import {
@@ -63,41 +59,34 @@ import {
   getOriginTooltip,
   getOriginTransportType,
   hasOriginInfo,
-  mergeCountryInfo,
 } from './enhancedParcels/origin.js';
 import { renderRowSections } from './enhancedParcels/rowSections.js';
 
+const PAID_RE = /^(?:Paid|is paid|გადახდილია|оплачено)$/i;
+const AMOUNT_RE = /^(?:[\d.,]+\s*[₾$€¥£₺₽]|[₾$€¥£₺₽]\s*[\d.,]+)/;
+const parcelObserver = new MutationObserver((mutations) => {
+  for (const { target } of mutations) {
+    const element = target instanceof Element ? target : target.parentElement;
+    const row = element?.closest(ROW_SELECTOR);
+    if (row) renderedRows.delete(row);
+  }
+  scheduleEnhance();
+});
+const statusPreviews = new WeakMap();
+let renderedRows = new WeakMap();
 let menuCommandId;
-let observer;
 let trimRaf;
-let parcelDataPromise;
-let parcelDataFetchedAt = 0;
+let parcelRequest;
+let parcelDataToken;
+let parcelAuthorType;
+let nextParcelFetch = 0;
 let parcelInfoByTracking = new Map();
 
 export function applyEnhancedParcels() {
   GM_addStyle(enhancedParcelsCss);
   registerMenuCommand();
-  patchHistory();
-  bindDeclarationDomRestore({ getRowDeclarationButton, refreshParcelDataSoon });
-  bindDeclarationRowClicks({ isParcelsPath, getRowDeclarationButton });
-  bindDeclarationEscapeDismiss(isParcelsPath);
-  bindDeclarationSubmitReload();
-  updateEnhancedParcels();
-  onReady(() => {
-    observeDom();
-    updateEnhancedParcels();
-  });
-  window.addEventListener('popstate', updateEnhancedParcels);
-}
-
-function getRowDeclarationButton(row) {
-  return [...row.querySelectorAll('button, [role="button"]')].find((button) =>
-    DECLARATION_ACTION_RE.test(normalizeText(button.textContent || '')),
-  );
-}
-
-function isParcelsPath() {
-  return /^\/(?:en|ka|ru)\/profile\/parcels\/?$/.test(window.location.pathname);
+  bindDeclarationEvents(refreshParcelDataSoon, invalidateParcelData);
+  addEventListener('storage', scheduleEnhance);
 }
 
 function isEnabled() {
@@ -116,16 +105,26 @@ function setEnabled(value) {
   updateEnhancedParcels();
 }
 
-function updateEnhancedParcels() {
+export function updateEnhancedParcels() {
   const active = isParcelsPath() && isEnabled();
+  const wasActive = document.documentElement.classList.contains(ROOT_CLASS);
 
   document.documentElement.classList.toggle(ROOT_CLASS, active);
   document.body?.classList.toggle(ROOT_CLASS, active);
 
-  if (!active) return;
+  if (!active) {
+    if (wasActive) {
+      parcelObserver.disconnect();
+      restoreMovedParcelDom();
+      resetParcelData();
+    }
+    return;
+  }
 
   localStorage.setItem(FILTER_STORAGE_KEY, 'false');
   removeTakeoutStatusFilter();
+  if (!document.body) return;
+  observeDom();
   scheduleEnhance();
 }
 
@@ -146,93 +145,14 @@ function removeTakeoutStatusFilter() {
   window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
-function patchHistory() {
-  for (const method of ['pushState', 'replaceState']) {
-    const original = window.history[method];
-    if (original.inexEnhancedParcelsPatched) continue;
-
-    window.history[method] = function patchedHistoryMethod(...args) {
-      const result = original.apply(this, args);
-      window.dispatchEvent(new Event('inex-location-change'));
-      return result;
-    };
-    window.history[method].inexEnhancedParcelsPatched = true;
-  }
-
-  window.addEventListener('inex-location-change', updateEnhancedParcels);
-}
-
 function observeDom() {
-  if (observer || !document.body) return;
-
-  observer = new MutationObserver((mutations) => {
-    if (mutations.every(isOwnAttributeMutation)) return;
-    if (isDeclarationFormOpen() && mutations.every(isDeclarationFormMutation)) return;
-
-    scheduleEnhance();
-  });
-  observer.observe(document.body, {
+  parcelObserver.observe(document.body, {
     childList: true,
     characterData: true,
     subtree: true,
     attributes: true,
-    attributeOldValue: true,
     attributeFilter: OBSERVED_ATTRIBUTES,
   });
-}
-
-function isOwnAttributeMutation(mutation) {
-  if (mutation.type !== 'attributes' || !(mutation.target instanceof Element)) return false;
-
-  if (mutation.attributeName === 'class') {
-    return areClassListsEqualWithoutOwn(mutation.oldValue, mutation.target.getAttribute('class'));
-  }
-
-  if (mutation.attributeName === 'style') {
-    return (
-      normalizeStyleWithoutOrder(mutation.oldValue) ===
-      normalizeStyleWithoutOrder(mutation.target.getAttribute('style'))
-    );
-  }
-
-  return false;
-}
-
-function isDeclarationFormMutation(mutation) {
-  const target =
-    mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
-  return !!target?.closest('form') && isDeclarationFormOpen();
-}
-
-function areClassListsEqualWithoutOwn(a, b) {
-  const classesA = getExternalClassList(a);
-  const classesB = getExternalClassList(b);
-  if (classesA.length !== classesB.length) return false;
-  return classesA.every((className, index) => className === classesB[index]);
-}
-
-function getExternalClassList(value) {
-  return (value || '')
-    .split(/\s+/)
-    .filter((className) => className && !className.startsWith('inex-enhanced-'))
-    .sort();
-}
-
-function normalizeStyleWithoutOrder(value) {
-  const element = document.createElement('div');
-  const styles = [];
-
-  element.setAttribute('style', value || '');
-  for (let index = 0; index < element.style.length; index++) {
-    const property = element.style.item(index);
-    if (property === 'order') continue;
-
-    styles.push(
-      `${property}:${element.style.getPropertyValue(property)}:${element.style.getPropertyPriority(property)}`,
-    );
-  }
-
-  return styles.sort().join(';');
 }
 
 function scheduleEnhance() {
@@ -240,30 +160,47 @@ function scheduleEnhance() {
 
   trimRaf = requestAnimationFrame(() => {
     trimRaf = undefined;
+    if (!document.documentElement.classList.contains(ROOT_CLASS)) return;
     enhanceParcelsDom();
+    parcelObserver.takeRecords();
   });
 }
 
 function enhanceParcelsDom() {
   ensureParcelData();
 
-  if (enterDeclarationFormIfOpen()) return;
-  if (isDeclarationUiBlockingEnhancement()) return;
+  if (isDeclarationFormOpen()) return;
 
   enhanceChrome();
   enhanceTabsAndPanel();
   enhanceLocations();
 
   enhanceRows();
-  enhanceParcelDetails();
+  enhanceParcelLabels();
+}
+
+function invalidateParcelData() {
+  clearParcelDataCache();
+  resetParcelData();
+}
+
+function resetParcelData() {
+  parcelRequest?.abort();
+  parcelRequest = undefined;
+  parcelDataToken = undefined;
+  parcelAuthorType = undefined;
+  setParcelInfo(new Map());
+  nextParcelFetch = 0;
+}
+
+function setParcelInfo(info) {
+  parcelInfoByTracking = info;
+  renderedRows = new WeakMap();
 }
 
 function refreshParcelDataSoon() {
   setTimeout(() => {
-    clearParcelDataCache();
-    parcelInfoByTracking = new Map();
-    parcelDataFetchedAt = 0;
-    ensureParcelData();
+    invalidateParcelData();
     scheduleEnhance();
   }, 1500);
 }
@@ -276,9 +213,9 @@ function enhanceChrome() {
   );
   add(findByClasses('div', ['fixed', 'top-24', 'w-72']), 'sidebar');
   add(findByClasses('div', ['md:ml-72', 'md:mt-24']), 'content');
-  hideNotifications(header, mobileHeader);
   hideAccountName(header);
   hideAccountName(mobileHeader);
+  hideNotifications(header, mobileHeader);
 
   for (const link of findAllByClasses(document, ['px-6', 'py-2.5', 'gap-x-3'])) {
     add(link, 'sidebar-link');
@@ -290,7 +227,6 @@ function enhanceChrome() {
 
 function enhanceTabsAndPanel() {
   add(findByClasses('div', ['flex-col', 'gap-y-3', 'px-3']), 'page');
-  for (const title of findAllByText(document, /^Online Parcels$/)) add(title, 'page-title');
   add(findByClasses('div', ['sticky', 'top-0', 'z-10', 'bg-white']), 'tabs-wrap');
   const tabs = add(findByClasses('div', ['no-scrollbar', 'overflow-x-scroll']), 'tabs');
   add(findByClasses('div', ['subtle-scrollbar', 'overflow-y-auto']), 'scroll');
@@ -300,12 +236,12 @@ function enhanceTabsAndPanel() {
   );
   add(panel?.firstElementChild, 'panel-header');
 
-  document.querySelector('[title="Toggle filters"]')?.classList.add(HIDDEN_CLASS);
-  document.querySelector('form[class*="2xl:flex-row"]')?.classList.add(HIDDEN_CLASS);
+  document.querySelector('[title="Toggle filters"]')?.classList.toggle(HIDDEN_CLASS, true);
+  document.querySelector('form[class*="2xl:flex-row"]')?.classList.toggle(HIDDEN_CLASS, true);
 
   for (const tab of tabs?.children || []) {
     add(tab, 'tab');
-    tab.firstElementChild?.classList.add(HIDDEN_CLASS);
+    tab.firstElementChild?.classList.toggle(HIDDEN_CLASS, true);
     tab.classList.toggle(HIDDEN_CLASS, TAKEOUT_RE.test(tab.textContent || ''));
   }
 }
@@ -315,147 +251,142 @@ function enhanceLocations() {
     add(flight, 'flight');
     add(flight.firstElementChild, 'flight-header');
     for (const noisy of findAllByClasses(flight, ['justify-between', 'py-2'])) {
-      noisy.classList.add(HIDDEN_CLASS);
+      noisy.classList.toggle(HIDDEN_CLASS, true);
     }
     for (const noisy of findAllByClasses(flight, ['-mx-1', 'rounded-full'])) {
-      noisy.classList.add(HIDDEN_CLASS);
+      noisy.classList.toggle(HIDDEN_CLASS, true);
     }
     for (const noisy of findAllByClasses(flight, ['border-t-1'])) {
-      noisy.classList.add(HIDDEN_CLASS);
+      noisy.classList.toggle(HIDDEN_CLASS, true);
     }
   }
 
   for (const group of document.querySelectorAll(GROUP_SELECTOR)) {
-    const header = group.firstElementChild;
-    const person = header?.children?.[0];
-    const pickup = header?.children?.[1];
-
     add(group, 'location');
-    add(header, 'location-header');
+    add(group.firstElementChild, 'location-header');
     add(group.querySelector('[class*="flex"][class*="flex-col"][class*="gap-y-1"]'), 'rows');
-
-    person?.classList.add(HIDDEN_CLASS);
-    add(pickup, 'pickup');
-    pickup?.classList.toggle(HIDDEN_CLASS, BATUMI_RE.test(pickup.textContent || ''));
-    header?.classList.toggle(HIDDEN_CLASS, areAllChildrenHidden(header));
   }
 }
 
 function enhanceRows() {
   pruneMovedElements();
 
-  const rows = [...document.querySelectorAll(ROW_SELECTOR)];
-
-  for (const row of rows) {
-    restoreMisplacedRowInfo(row);
-    add(row, 'row');
-    row.classList.toggle(HIDDEN_CLASS, isTakeoutRow(row));
-    if (row.classList.contains(HIDDEN_CLASS)) continue;
-
-    const children = [...row.children].filter(
-      (child) =>
-        !child.classList.contains('inex-enhanced-parcels__status-cell') &&
-        !child.classList.contains(SIDE_CLASS),
-    );
-    const info = add(children[0], 'row-info');
-    const side = ensureSideCell(row);
-    const price = add(getRowPriceElement(side) || getRowPriceElement(row), 'price');
-    let paid = add(
-      getRowPaidElement(side) || getRowPaidElement(row) || children.find(isPaidElement),
-      'paid',
-    );
-    const declaration =
-      getRowDeclarationElement(side) ||
-      getRowDeclarationElement(row) ||
-      (children.length > 2 ? children[1] : null);
-
-    add(declaration, 'declaration');
-    normalizeDeclarationControl(declaration);
-    paid = normalizePaidControl(paid);
-    row.classList.toggle('inex-enhanced-parcels__row--declaration', !!declaration);
-    ensureActionsCell(side, price, declaration, paid);
-    enhanceInfo(info, row, side);
-    enhancePrice(price);
-    movePaidPriceToTooltip(price, paid);
-
-    const sortInfo = getRowSortInfo(row);
-    row.classList.toggle('inex-enhanced-parcels__row--active', !sortInfo.arrived);
-    row.classList.toggle('inex-enhanced-parcels__row--arrived', sortInfo.arrived);
-    row.classList.toggle(
-      'inex-enhanced-parcels__row--pending',
-      !sortInfo.arrived && !sortInfo.eventCount,
-    );
+  const visibleRows = [];
+  for (const row of document.querySelectorAll(ROW_SELECTOR)) {
+    let item = renderedRows.get(row);
+    if (!item) {
+      item = enhanceRow(row);
+      if (!item) continue;
+      renderedRows.set(row, item);
+    }
+    visibleRows.push(item);
   }
 
-  const visibleRows = rows.filter((row) => !row.classList.contains(HIDDEN_CLASS));
-
-  inferMissingOrigins(visibleRows);
-  renderRowSections(visibleRows, { getRowSortInfo, getEtaTime, scheduleEnhance });
-
+  renderOrigins(visibleRows);
+  renderRowSections(visibleRows, scheduleEnhance);
   hideEmptyGroups();
-  hideEmptyFlights();
 }
 
-function restoreMisplacedRowInfo(row) {
-  const info = row.querySelector('.inex-enhanced-parcels__row-info');
-  if (!info || info.parentElement === row) return;
-
-  info.classList.remove('inex-enhanced-parcels__price', HIDDEN_CLASS);
-  row.prepend(info);
-}
-
-function enhanceInfo(info, row, side) {
+function enhanceRow(row) {
+  add(row, 'row');
+  const [info, ...children] = [...row.children].filter(
+    (child) => !child.classList.contains(SIDE_CLASS),
+  );
   if (!info) return;
+  const tracking = getTrackingElement(info);
+  const trackingCode = getTrackingCode(tracking);
+  const parcelInfo = parcelInfoByTracking.get(trackingCode);
+  const status = getRowStatus(row);
+  const takeout =
+    parcelInfo?.status === Number(TAKEOUT_STATUS) || matchesStatusText(status, TAKEOUT_RE);
+  row.classList.toggle(HIDDEN_CLASS, takeout);
+  if (takeout) return;
 
-  findByClasses('*', ['h-10', 'w-10', 'rounded-full'], info)?.classList.add(HIDDEN_CLASS);
+  add(info, 'row-info');
+  add(tracking, 'tracking');
+  add(status, 'status');
+  const side = ensureSideCell(row);
+  const actions = ensureActionsCell(side);
+  const candidates = [...actions.children, ...children];
+  updateRowInvoiceControls(row);
+  const price = add(candidates.find(isPriceElement), 'price');
+  const paid = getRowPaidElement(candidates);
+  const declaration =
+    candidates.find(
+      (element) => getRowDeclarationButton(element) || isDeclarationStatusElement(element),
+    ) ||
+    (children.length > 1 && children[0] !== price && children[0] !== paid ? children[0] : null);
+
+  add(declaration, 'declaration');
+  normalizeDeclarationControl(declaration);
+  normalizePaidControl(paid);
+  moveElement(declaration, actions);
+  moveElement(price, actions);
+  moveElement(paid, actions);
+  updateStatusDisplay(status, parcelInfo);
+  const arrived = isArrivedRow(status, parcelInfo);
+  enhanceInfo({ info, side, tracking, trackingCode, status, parcelInfo, arrived });
+  enhancePrice(price);
+  movePaidPriceToTooltip(price, paid);
+
+  const eventCount = getEventCount(parcelInfo);
+  row.classList.toggle('inex-enhanced-parcels__row--pending', !arrived && !eventCount);
+  return {
+    row,
+    tracking,
+    origin: parcelInfo?.origin,
+    arrived,
+    eventCount,
+    eta: getEtaTime(parcelInfo),
+  };
+}
+
+function enhanceInfo({ info, side, tracking, trackingCode, status, parcelInfo, arrived }) {
+  findByClasses('*', ['h-10', 'w-10', 'rounded-full'], info)?.classList.toggle(HIDDEN_CLASS, true);
   add(info.firstElementChild, 'row-content');
   const body = add(findByClasses('div', ['flex-col', 'justify-center'], info), 'row-body');
-  const tracking = add(getTrackingElement(info), 'tracking');
-  const status = add(findByClasses('div', ['rounded-full', 'tracking-1'], info), 'status');
   const meta = add(findByClasses('div', ['flex-wrap'], info), 'meta');
-  const trackingCode = getTrackingCode(tracking);
-  const parcelInfo = trackingCode && parcelInfoByTracking.get(trackingCode);
 
   if (tracking?.parentElement) add(tracking.parentElement, 'tracking-line');
   const statusCell = ensureStatusCell(side, status);
 
-  for (const empty of body?.querySelectorAll('div:empty') || []) empty.classList.add(HIDDEN_CLASS);
+  for (const empty of body?.querySelectorAll('div:empty') || [])
+    empty.classList.toggle(HIDDEN_CLASS, true);
   hidePaidItemCost(meta);
   for (const website of meta?.querySelectorAll('a[href]') || [])
-    website.classList.add(HIDDEN_CLASS);
-  for (const dot of findAllByClasses(meta, ['h-1', 'w-1'])) dot.classList.add(HIDDEN_CLASS);
-  for (const icon of status?.querySelectorAll('svg') || []) icon.classList.add(HIDDEN_CLASS);
+    website.classList.toggle(HIDDEN_CLASS, true);
+  for (const dot of findAllByClasses(meta, ['h-1', 'w-1']))
+    dot.classList.toggle(HIDDEN_CLASS, true);
+  for (const icon of status?.querySelectorAll('svg') || [])
+    icon.classList.toggle(HIDDEN_CLASS, true);
 
-  const descriptionSource = getDescriptionSource(body, tracking, status);
-  if (descriptionSource) {
-    tracking?.setAttribute(DESCRIPTION_ATTRIBUTE, descriptionSource.text);
-    if (descriptionSource.element !== body) descriptionSource.element.classList.add(HIDDEN_CLASS);
-  }
+  const descriptionSource = tracking && getDescriptionSource(body, tracking, status, trackingCode);
+  if (descriptionSource && descriptionSource.element !== body)
+    descriptionSource.element.classList.toggle('inex-enhanced-parcels__description', true);
 
-  const description =
-    descriptionSource?.text ||
-    parcelInfo?.description ||
-    tracking?.getAttribute(DESCRIPTION_ATTRIBUTE) ||
-    '';
-  const origin = parcelInfo ? parcelInfo.origin : getStoredOriginInfo(row);
-  updateStatusDisplay(status, parcelInfo);
-  const arrived = isArrivedRow(status, parcelInfo);
+  const description = descriptionSource?.text || parcelInfo?.description || '';
 
   updateTrackingDisplay(tracking, trackingCode, description);
-  storeOriginInfo(row, origin);
-  updateOriginIndicator(tracking, origin);
   statusCell?.classList.toggle(HIDDEN_CLASS, arrived);
   status?.classList.toggle(HIDDEN_CLASS, arrived);
-  updateProcessLine(statusCell, status, parcelInfo, arrived);
+  updateProcessLine(statusCell, parcelInfo, arrived);
 }
 
 function hideNotifications(header, mobileHeader) {
   const desktopActions = header?.lastElementChild;
-  desktopActions?.firstElementChild?.classList.add(HIDDEN_CLASS);
-  desktopActions?.firstElementChild?.nextElementSibling?.classList.add(HIDDEN_CLASS);
-
-  const mobileActions = mobileHeader?.firstElementChild;
-  mobileActions?.children?.[1]?.classList.add(HIDDEN_CLASS);
+  for (const action of [
+    desktopActions?.children[0],
+    desktopActions?.children[1],
+    mobileHeader?.firstElementChild?.children[1],
+  ]) {
+    if (
+      !action ||
+      action.matches('.inex-enhanced-parcels__account-id') ||
+      action.querySelector('.inex-enhanced-parcels__account-id')
+    )
+      continue;
+    action.classList.toggle(HIDDEN_CLASS, true);
+  }
 }
 
 function hideAccountName(root) {
@@ -463,10 +394,7 @@ function hideAccountName(root) {
     const textWrap = account.parentElement;
     const shell = textWrap?.parentElement;
 
-    account.previousElementSibling?.classList.add(HIDDEN_CLASS);
-    account.classList.remove(HIDDEN_CLASS);
-    textWrap?.classList.remove(HIDDEN_CLASS);
-    shell?.classList.remove(HIDDEN_CLASS);
+    account.previousElementSibling?.classList.toggle(HIDDEN_CLASS, true);
     add(account, 'account-id');
     add(textWrap, 'account-wrap');
     add(shell, 'account-shell');
@@ -476,8 +404,8 @@ function hideAccountName(root) {
 function hidePaidItemCost(meta) {
   const price = meta?.firstElementChild;
   const text = price?.textContent?.trim() || '';
-  if (/^(?:[\d.,]+\s*[₾$€¥£₺₽]|[₾$€¥£₺₽]\s*[\d.,]+)/.test(text)) {
-    price.classList.add(HIDDEN_CLASS);
+  if (AMOUNT_RE.test(text)) {
+    price.classList.toggle(HIDDEN_CLASS, true);
   }
 }
 
@@ -487,19 +415,29 @@ function getTrackingElement(info) {
   );
 }
 
-function enhanceParcelDetails() {
-  const currentUserNames = getCurrentUserNames();
-
-  for (const label of findAllByText(document, USER_DETAIL_LABEL_RE)) {
-    const labelText = normalizeText(label.textContent || '').replace(/:$/, '');
+function enhanceParcelLabels() {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let currentUserNames;
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const label = node.parentElement;
+    const text = node.nodeValue.trim();
+    if (text === 'Online Parcels') {
+      if (label.textContent.trim() === text) add(label, 'page-title');
+      continue;
+    }
+    if (!USER_DETAIL_LABEL_RE.test(text)) continue;
+    const labelText = normalizeText(label.textContent).replace(/:$/, '');
+    if (!USER_DETAIL_LABEL_RE.test(labelText)) continue;
+    currentUserNames ??= getCurrentUserNames();
     const field = getDetailField(label, labelText);
     const value = getDetailFieldValue(label, field, labelText);
     const redundant = isRedundantUserValue(value, currentUserNames);
 
     if (field && redundant) {
-      field.classList.add(HIDDEN_CLASS);
-      field.setAttribute(DETAIL_USER_FIELD_ATTRIBUTE, 'true');
-    } else if (field?.getAttribute(DETAIL_USER_FIELD_ATTRIBUTE)) {
+      field.classList.toggle(HIDDEN_CLASS, true);
+      field.toggleAttribute(DETAIL_USER_FIELD_ATTRIBUTE, true);
+    } else if (field?.hasAttribute(DETAIL_USER_FIELD_ATTRIBUTE)) {
       field.classList.remove(HIDDEN_CLASS);
       field.removeAttribute(DETAIL_USER_FIELD_ATTRIBUTE);
     }
@@ -551,7 +489,7 @@ function isRedundantUserValue(value, currentUserNames) {
 function getCurrentUserNames() {
   const names = new Set();
 
-  for (const account of findAllByText(document, /^IG\d+$/)) {
+  for (const account of document.querySelectorAll('.inex-enhanced-parcels__account-id')) {
     addCurrentUserName(names, account.previousElementSibling?.textContent);
 
     const accountId = normalizeText(account.textContent || '');
@@ -579,41 +517,15 @@ function normalizePersonName(value) {
 }
 
 function hideEmptyGroups() {
-  for (const group of document.querySelectorAll(GROUP_SELECTOR)) {
+  for (const group of document.querySelectorAll(
+    `${GROUP_SELECTOR}, .inex-enhanced-parcels__flight`,
+  )) {
     const rows = [...group.querySelectorAll(ROW_SELECTOR)];
     group.classList.toggle(
       HIDDEN_CLASS,
       rows.length > 0 && rows.every((row) => row.classList.contains(HIDDEN_CLASS)),
     );
   }
-}
-
-function hideEmptyFlights() {
-  for (const flight of document.querySelectorAll('.inex-enhanced-parcels__flight')) {
-    const rows = [...flight.querySelectorAll(ROW_SELECTOR)];
-    flight.classList.toggle(
-      HIDDEN_CLASS,
-      rows.length > 0 && rows.every((row) => row.classList.contains(HIDDEN_CLASS)),
-    );
-  }
-}
-
-function getRowSortInfo(row) {
-  const info = getRowParcelInfo(row);
-  const status = row.querySelector('.inex-enhanced-parcels__status');
-  const arrived = isArrivedRow(status, info);
-  const eventCount = getEventCount(info);
-
-  return {
-    info,
-    arrived,
-    eventCount,
-  };
-}
-
-function getRowParcelInfo(row) {
-  const tracking = getTrackingCode(row.querySelector('.inex-enhanced-parcels__tracking'));
-  return tracking ? parcelInfoByTracking.get(tracking) : undefined;
 }
 
 function getEventCount(info) {
@@ -627,9 +539,7 @@ function getEtaTime(info) {
   return Number.isFinite(time) ? time : Number.POSITIVE_INFINITY;
 }
 
-function updateProcessLine(statusCell, status, info, arrived) {
-  if (!statusCell) return;
-
+function updateProcessLine(statusCell, info, arrived) {
   let process = statusCell.querySelector('.inex-enhanced-parcels__process');
 
   if (arrived || !info?.processText) {
@@ -640,15 +550,21 @@ function updateProcessLine(statusCell, status, info, arrived) {
   if (!process) {
     process = document.createElement('span');
     process.className = 'inex-enhanced-parcels__process';
-    status?.after(process);
+    statusCell.append(process);
   }
 
   setTextContent(process, info.processText);
 }
 
 function updateStatusDisplay(status, info) {
-  if (!status || !info?.previewStatusText) return;
-  setTextContent(status, info.previewStatusText);
+  if (!status) return;
+  const previous = statusPreviews.get(status);
+  const current = status.textContent;
+  const original = current === previous?.preview ? previous.original : current;
+  const preview = info?.previewStatusText;
+  if (preview) statusPreviews.set(status, { original, preview });
+  else statusPreviews.delete(status);
+  setTextContent(status, preview || original);
 }
 
 function ensureSideCell(row) {
@@ -663,8 +579,6 @@ function ensureSideCell(row) {
 }
 
 function ensureStatusCell(side, status) {
-  if (!side) return null;
-
   let cell = side.querySelector(':scope > .inex-enhanced-parcels__status-cell');
   if (!cell) {
     cell = document.createElement('span');
@@ -676,7 +590,7 @@ function ensureStatusCell(side, status) {
   return cell;
 }
 
-function ensureActionsCell(side, price, declaration, paid) {
+function ensureActionsCell(side) {
   let actions = side.querySelector(`:scope > .${ACTIONS_CLASS}`);
   if (!actions) {
     actions = document.createElement('span');
@@ -684,29 +598,14 @@ function ensureActionsCell(side, price, declaration, paid) {
     side.append(actions);
   }
 
-  moveElement(declaration, actions);
-  moveElement(price, actions);
-  moveElement(paid, actions);
   return actions;
 }
 
-function getRowDeclarationElement(root) {
-  return getRowActionCandidates(root).find(
-    (element) => getRowDeclarationButton(element) || isDeclarationStatusElement(element),
-  );
-}
-
-function getRowPriceElement(root) {
-  return getRowActionCandidates(root).find((element) => isPriceElement(element));
-}
-
-function getRowPaidElement(root) {
-  for (const candidate of getRowActionCandidates(root)) {
+function getRowPaidElement(candidates) {
+  for (const candidate of candidates) {
     if (isPaidElement(candidate)) return candidate;
-    const paid = findAllByText(candidate, /^(?:Paid|is paid|გადახდილია|оплачено)$/i)
-      .filter(isPaidElement)
-      .at(-1);
-    if (paid) return paid;
+    const label = findAllByText(candidate, PAID_RE).at(-1);
+    if (label) return label.closest('.inex-enhanced-parcels__paid') || label;
   }
 
   return undefined;
@@ -721,39 +620,28 @@ function isPriceElement(element) {
 }
 
 function isPaidElement(element) {
-  return /^(?:Paid|is paid|გადახდილია|оплачено)$/i.test(normalizeText(element?.textContent || ''));
+  return PAID_RE.test(normalizeText(element.textContent));
 }
 
 function isDeclarationStatusElement(element) {
   return DECLARATION_STATUS_RE.test(normalizeText(element?.textContent || ''));
 }
 
-function getRowActionCandidates(root) {
-  const actions = root?.querySelector(`:scope > .${ACTIONS_CLASS}`);
-  return [...(actions?.children || []), ...(root?.children || [])];
-}
-
 function normalizeDeclarationControl(declaration) {
   if (!declaration) return;
 
-  declaration.classList.remove('inex-enhanced-parcels__price');
+  declaration.classList.toggle('inex-enhanced-parcels__price', false);
   const button = getRowDeclarationButton(declaration);
   if (!button) return;
 
-  for (const child of [...declaration.children]) {
-    if (child !== button) child.remove();
-  }
-
   setTextContent(button.querySelector('span') || button, 'Needs Declaration');
-  button.setAttribute('aria-label', 'Needs Declaration');
-  button.title = 'Create declaration';
+  if (button.ariaLabel !== 'Needs Declaration') button.ariaLabel = 'Needs Declaration';
+  if (button.title !== 'Create declaration') button.title = 'Create declaration';
 }
 
 function normalizePaidControl(paid) {
-  if (!paid) return null;
-
-  const wrapper = document.createElement('span');
-  wrapper.className = 'inex-enhanced-parcels__paid';
+  if (!paid || paid.classList.contains('inex-enhanced-parcels__paid')) return;
+  add(paid, 'paid');
 
   const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   icon.setAttribute('viewBox', '0 0 24 24');
@@ -770,21 +658,21 @@ function normalizePaidControl(paid) {
   const label = document.createElement('span');
   setTextContent(label, 'Paid');
 
-  wrapper.append(icon, label);
-  paid.replaceWith(wrapper);
-  return wrapper;
+  paid.replaceChildren(icon, label);
 }
 
 function movePaidPriceToTooltip(price, paid) {
-  if (!price || !paid) return;
+  if (!price) return;
 
   const amount = price.querySelector('.inex-enhanced-parcels__amount');
+  amount?.classList.toggle(HIDDEN_CLASS, !!paid);
+  if (!paid) return;
   const amountText = normalizeText(amount?.textContent || '');
   if (!amountText) return;
 
-  paid.title = amountText;
-  paid.setAttribute('aria-label', `Paid - ${amountText}`);
-  amount.classList.add(HIDDEN_CLASS);
+  if (paid.title !== amountText) paid.title = amountText;
+  const label = `Paid - ${amountText}`;
+  if (paid.ariaLabel !== label) paid.ariaLabel = label;
 }
 
 function getTrackingCode(tracking) {
@@ -809,12 +697,12 @@ function updateTrackingDisplay(tracking, trackingCode, description) {
   const text = description ? prettifyPackageName(description) : trackingCode;
   if (text && tracking.textContent?.trim() !== text) tracking.textContent = text;
   if (description) {
-    tracking.setAttribute(DESCRIPTION_ATTRIBUTE, text);
+    if (tracking.getAttribute(DESCRIPTION_ATTRIBUTE) !== text)
+      tracking.setAttribute(DESCRIPTION_ATTRIBUTE, text);
   } else {
     tracking.removeAttribute(DESCRIPTION_ATTRIBUTE);
   }
-  tracking.classList.remove('inex-enhanced-parcels__tracking--description');
-  tracking.classList.remove(HIDDEN_CLASS);
+  tracking.classList.toggle(HIDDEN_CLASS, false);
 }
 
 function updateOriginIndicator(tracking, origin) {
@@ -835,46 +723,31 @@ function updateOriginIndicator(tracking, origin) {
 
   const transportType = getOriginTransportType(origin);
 
-  setTextContent(indicator, getOriginLabel(origin));
-  indicator.title = getOriginTooltip(origin);
-  indicator.dataset.tooltip = getOriginTooltip(origin);
-  indicator.dataset.country = origin.countryCode || '';
-  indicator.dataset.transport = transportType;
+  setTextContent(indicator, getOriginLabel(origin, transportType));
+  const tooltip = getOriginTooltip(origin);
+  if (indicator.title !== tooltip) indicator.title = tooltip;
+  if (indicator.dataset.tooltip !== tooltip) indicator.dataset.tooltip = tooltip;
+  if (indicator.dataset.transport !== transportType) indicator.dataset.transport = transportType;
 }
 
-function inferMissingOrigins(rows) {
-  for (const row of rows) {
-    const stored = getStoredOriginInfo(row);
-    if (hasOriginInfo(stored)) continue;
-
-    const origin = getSiblingOriginInfo(row);
-    if (!origin.countryCode && !origin.countryName) continue;
-
-    storeOriginInfo(row, origin);
-    updateOriginIndicator(row.querySelector('.inex-enhanced-parcels__tracking'), origin);
-  }
-}
-
-function getSiblingOriginInfo(row) {
-  const group = row.closest(GROUP_SELECTOR);
-  const candidates = group ? [...group.querySelectorAll(ROW_SELECTOR)] : [];
-  const index = candidates.indexOf(row);
-
-  for (let distance = 1; distance < candidates.length; distance++) {
-    const before = candidates[index - distance];
-    const after = candidates[index + distance];
-    const origin = mergeCountryInfo(getStoredOriginInfo(before), getStoredOriginInfo(after));
-    if (origin.countryCode || origin.countryName) return origin;
+function renderOrigins(rows) {
+  const countries = new Map();
+  for (const item of rows) {
+    item.group = item.row.closest(GROUP_SELECTOR);
+    if (!item.group || !item.origin?.countryCode) continue;
+    if (!countries.has(item.group)) countries.set(item.group, item.origin);
+    else if (countries.get(item.group)?.countryCode !== item.origin.countryCode)
+      countries.set(item.group, null);
   }
 
-  return {};
-}
-
-function getStoredOriginInfo(row) {
-  try {
-    return JSON.parse(row?.getAttribute(ORIGIN_ATTRIBUTE)) || {};
-  } catch {
-    return {};
+  for (const { row, tracking, group, origin } of rows) {
+    const sibling = countries.get(group);
+    const display =
+      !hasOriginInfo(origin) && sibling
+        ? { countryCode: sibling.countryCode, countryName: sibling.countryName }
+        : origin;
+    storeOriginInfo(row, display);
+    updateOriginIndicator(tracking, display);
   }
 }
 
@@ -886,14 +759,14 @@ function storeOriginInfo(row, origin) {
     return;
   }
 
-  row.setAttribute(ORIGIN_ATTRIBUTE, JSON.stringify(origin));
+  const value = JSON.stringify(origin);
+  if (row.getAttribute(ORIGIN_ATTRIBUTE) !== value) row.setAttribute(ORIGIN_ATTRIBUTE, value);
 }
 
-function getDescriptionSource(body, tracking, status) {
+function getDescriptionSource(body, tracking, status, trackingCode) {
   if (!body) return null;
 
   const trackingLine = tracking?.parentElement;
-  const trackingCode = getTrackingCode(tracking);
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const text = normalizeText(node.nodeValue || '');
@@ -920,13 +793,6 @@ function isArrivedRow(status, info) {
   return matchesStatusText(status, ARRIVED_RE);
 }
 
-function isTakeoutRow(row) {
-  const info = getRowParcelInfo(row);
-  return Boolean(
-    info?.status === Number(TAKEOUT_STATUS) || matchesStatusText(getRowStatus(row), TAKEOUT_RE),
-  );
-}
-
 function getRowStatus(row) {
   return (
     row.querySelector('.inex-enhanced-parcels__status') ||
@@ -939,11 +805,7 @@ function matchesStatusText(element, pattern) {
 }
 
 function isDescriptionNoise(text) {
-  return (
-    /^(?:[\d.,]+\s*[₾$€¥£₺₽]|[₾$€¥£₺₽]\s*[\d.,]+)/.test(text) ||
-    /^(?:Paid|is paid|გადახდილია|оплачено)$/i.test(text) ||
-    /^[·•]$/.test(text)
-  );
+  return AMOUNT_RE.test(text) || PAID_RE.test(text) || /^[·•]$/.test(text);
 }
 
 function prettifyPackageName(value) {
@@ -956,56 +818,57 @@ function prettifyPackageName(value) {
 function enhancePrice(price) {
   if (!price) return;
 
-  price.classList.remove('inex-enhanced-parcels__declaration');
+  price.classList.toggle('inex-enhanced-parcels__declaration', false);
   const badges = findAllByClasses(price, ['rounded-[10px]']);
   add(badges[0], 'weight');
   add(badges[1], 'amount');
 
-  for (const paid of findAllByText(price, /^(?:Paid|is paid|გადახდილია|оплачено)$/i)) {
-    paid.classList.add(HIDDEN_CLASS);
+  for (const paid of findAllByText(price, PAID_RE)) {
+    paid.classList.toggle(HIDDEN_CLASS, true);
   }
-  for (const icon of price.querySelectorAll('svg.lucide-check')) icon.classList.add(HIDDEN_CLASS);
+  for (const icon of price.querySelectorAll('svg.lucide-check'))
+    icon.classList.toggle(HIDDEN_CLASS, true);
   for (const tooltip of findAllByClasses(price, ['cursor-help']))
-    tooltip.classList.add(HIDDEN_CLASS);
-  for (const button of price.querySelectorAll('button')) add(button, 'pay');
-
-  const hasVisibleButton = [...price.querySelectorAll('button')].some(
-    (button) => !button.classList.contains(HIDDEN_CLASS),
-  );
+    tooltip.classList.toggle(HIDDEN_CLASS, true);
+  const buttons = [...price.querySelectorAll('button')];
+  for (const button of buttons) add(button, 'pay');
+  const hasVisibleButton = buttons.some((button) => !button.classList.contains(HIDDEN_CLASS));
   const hasVisibleBadge = badges.some((badge) => !badge.classList.contains(HIDDEN_CLASS));
   price.classList.toggle(HIDDEN_CLASS, !hasVisibleButton && !hasVisibleBadge);
 }
 
 function ensureParcelData() {
-  const cached = readParcelDataCache();
-  let shouldReschedule = false;
-
-  if (!parcelInfoByTracking.size && cached) {
-    parcelInfoByTracking = cached.info;
-    parcelDataFetchedAt = cached.fetchedAt;
-    scheduleEnhance();
+  const token = getAccessToken();
+  const authorType = getAuthorType();
+  if (parcelDataToken !== token || parcelAuthorType !== authorType) {
+    resetParcelData();
+    parcelDataToken = token;
+    parcelAuthorType = authorType;
   }
+  if (!token || parcelRequest || Date.now() < nextParcelFetch) return;
 
-  if (parcelDataPromise || Date.now() - parcelDataFetchedAt < DATA_TTL) return;
-
-  parcelDataPromise = loadParcelData(cached?.info || new Map(), TAKEOUT_STATUS)
+  const subject = getJwtSubject(token);
+  const owner = subject && `${authorType}:${subject}`;
+  const cached = readParcelDataCache(owner);
+  if (cached) {
+    setParcelInfo(cached.info);
+    nextParcelFetch = cached.fetchedAt + DATA_TTL;
+    if (Date.now() < nextParcelFetch) return;
+  }
+  parcelRequest = new AbortController();
+  const { signal } = parcelRequest;
+  loadParcelData(parcelInfoByTracking, token, signal)
     .then((info) => {
-      if (!info) return;
-
-      parcelInfoByTracking = info;
-      parcelDataFetchedAt = Date.now();
-      writeParcelDataCache(info);
-      shouldReschedule = true;
+      if (signal.aborted || getAccessToken() !== token || getAuthorType() !== authorType) return;
+      setParcelInfo(info);
+      nextParcelFetch = Date.now() + DATA_TTL;
+      writeParcelDataCache(info, owner);
+      scheduleEnhance();
     })
     .catch(() => {
-      if (!cached) return;
-
-      parcelInfoByTracking = cached.info;
-      parcelDataFetchedAt = cached.fetchedAt;
-      shouldReschedule = true;
+      if (!signal.aborted) nextParcelFetch = Date.now() + 30_000;
     })
     .finally(() => {
-      parcelDataPromise = undefined;
-      if (shouldReschedule) scheduleEnhance();
+      if (!signal.aborted) parcelRequest = undefined;
     });
 }
