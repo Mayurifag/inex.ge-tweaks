@@ -54,12 +54,7 @@ import {
   readParcelDataCache,
   writeParcelDataCache,
 } from './enhancedParcels/parcelData.js';
-import {
-  getOriginLabel,
-  getOriginTooltip,
-  getOriginTransportType,
-  hasOriginInfo,
-} from './enhancedParcels/origin.js';
+import { getOriginLabel, getOriginTooltip, hasOriginInfo } from './enhancedParcels/origin.js';
 import { renderRowSections } from './enhancedParcels/rowSections.js';
 
 const PAID_RE = /^(?:Paid|is paid|გადახდილია|оплачено)$/i;
@@ -189,6 +184,16 @@ function resetParcelData() {
   parcelRequest = undefined;
   parcelDataToken = undefined;
   parcelAuthorType = undefined;
+  if (parcelInfoByTracking.size) {
+    for (const row of document.querySelectorAll(ROW_SELECTOR)) {
+      const tracking = row.querySelector(`[${TRACKING_CODE_ATTRIBUTE}]`);
+      updateTrackingDisplay(tracking, getTrackingCode(tracking), '');
+      updateStatusDisplay(getRowStatus(row));
+      updateOriginIndicator(tracking);
+      row.removeAttribute(ORIGIN_ATTRIBUTE);
+      row.querySelector('.inex-enhanced-parcels__process')?.remove();
+    }
+  }
   setParcelInfo(new Map());
   nextParcelFetch = 0;
 }
@@ -329,7 +334,7 @@ function enhanceRow(row) {
   enhancePrice(price);
   movePaidPriceToTooltip(price, paid);
 
-  const eventCount = getEventCount(parcelInfo);
+  const eventCount = parcelInfo?.eventCount ?? 0;
   row.classList.toggle('inex-enhanced-parcels__row--pending', !arrived && !eventCount);
   return {
     row,
@@ -528,12 +533,6 @@ function hideEmptyGroups() {
   }
 }
 
-function getEventCount(info) {
-  const count = Number(info?.eventCount);
-  if (Number.isFinite(count)) return count;
-  return info?.latestEvent ? 1 : 0;
-}
-
 function getEtaTime(info) {
   const time = parseDate(info?.expectedArrival)?.getTime();
   return Number.isFinite(time) ? time : Number.POSITIVE_INFINITY;
@@ -721,9 +720,8 @@ function updateOriginIndicator(tracking, origin) {
     tracking.before(indicator);
   }
 
-  const transportType = getOriginTransportType(origin);
-
-  setTextContent(indicator, getOriginLabel(origin, transportType));
+  const transportType = origin.transportType || '';
+  setTextContent(indicator, getOriginLabel(origin));
   const tooltip = getOriginTooltip(origin);
   if (indicator.title !== tooltip) indicator.title = tooltip;
   if (indicator.dataset.tooltip !== tooltip) indicator.dataset.tooltip = tooltip;

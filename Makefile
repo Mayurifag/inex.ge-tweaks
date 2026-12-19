@@ -3,26 +3,10 @@
 install:
 	npm ci
 
-dev:
-	npm run dev
+dev build lint test stylelint formatting:
+	npm run $@
 
-build:
-	npm run build
-
-lint:
-	npx eslint .
-
-test:
-	npm test
-
-stylelint:
-	npm run stylelint
-
-format:
-	npm run formatting
-
-formatting:
-	npm run formatting
+format: formatting
 
 smoke:
 	npm run smoke:build

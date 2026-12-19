@@ -26,13 +26,13 @@ const COUNTRY_DEFAULTS = {
 };
 
 const CURRENCY_PATTERNS = {
-  CNY: /cny|yuan|renminbi|rmb|¥|იუან|юан|юань|ჩინ/i,
-  USD: /usd|dollar|\$|აშშ|американ/i,
-  EUR: /eur|euro|€/i,
-  GBP: /gbp|pound|£|sterling/i,
-  TRY: /try|lira|₺|ლირ|лир/i,
-  PLN: /pln|zloty|zł|ზლოტ|злот/i,
-  GEL: /gel|lari|₾|ლარ|лари/i,
+  CNY: /^(?:cny|yuan|renminbi|rmb|¥|იუან|юан|юань|ჩინ)$/i,
+  USD: /^(?:usd|dollar|\$|აშშ|американ)$/i,
+  EUR: /^(?:eur|euro|€)$/i,
+  GBP: /^(?:gbp|pound|£|sterling)$/i,
+  TRY: /^(?:try|lira|₺|ლირ|лир)$/i,
+  PLN: /^(?:pln|zloty|zł|ზლოტ|злот)$/i,
+  GEL: /^(?:gel|lari|₾|ლარ|лари)$/i,
 };
 
 const AI_INVOICE_FLOW_RE =
@@ -173,7 +173,7 @@ function enhanceDeclarationSetup() {
 
   fillSenderOrigin(fields.sender, defaults.origin);
   defaultCustomSelect(form, CATEGORY_RE, OTHER_RE);
-  defaultCustomSelect(form, CURRENCY_RE, getCurrencyOptionPattern(defaults.currency));
+  defaultCustomSelect(form, CURRENCY_RE, CURRENCY_PATTERNS[defaults.currency]);
 }
 
 function loadCategoryTranslations() {
@@ -361,15 +361,17 @@ function fillSenderOrigin(input, origin) {
 
 function syncTotalFromItems({ total, costs, quantities }) {
   if (!total) return;
-  const previous = automaticTotals.get(total);
+  const wrapper = getFieldWrapper(total);
+  const current = getFieldValue(total);
   if (
     defaultedFields.has(total) ||
     total.readOnly ||
     total.matches(':disabled') ||
+    (!isBlankOrZero(total) && parseAmount(current) !== automaticTotals.get(total)) ||
     !costs.length ||
     (quantities.length && quantities.length !== costs.length)
   ) {
-    previous?.wrapper?.removeAttribute('data-inex-auto-total');
+    wrapper?.removeAttribute('data-inex-auto-total');
     return;
   }
   let sum = 0;
@@ -379,18 +381,8 @@ function syncTotalFromItems({ total, costs, quantities }) {
     sum += cost * quantity;
   }
   const totalValue = Number.isFinite(sum) ? formatAmount(sum) : '';
-  const current = getFieldValue(total);
-  if (
-    current !== previous?.value &&
-    !isBlankOrZero(total) &&
-    parseAmount(current) !== Number(totalValue)
-  ) {
-    previous?.wrapper?.removeAttribute('data-inex-auto-total');
-    return;
-  }
-  const wrapper = getFieldWrapper(total);
   wrapper?.toggleAttribute('data-inex-auto-total', !!totalValue);
-  automaticTotals.set(total, { value: totalValue, wrapper });
+  automaticTotals.set(total, Number(totalValue));
   if (current === totalValue) return;
 
   setFieldValue(total, totalValue);
@@ -496,12 +488,6 @@ function canAutoClick(element) {
   const control = element.closest('button, input');
   if (control?.form && ['submit', 'reset', 'image'].includes(control.type)) return false;
   return isVisible(element);
-}
-
-function getCurrencyOptionPattern(currency) {
-  if (!currency) return null;
-
-  return new RegExp(`^(?:${CURRENCY_PATTERNS[currency].source})$`, 'i');
 }
 
 function getDeclarationFields(form) {

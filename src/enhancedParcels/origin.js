@@ -1,3 +1,5 @@
+import { getCountryFromText } from '../countries.js';
+
 export function mergeOriginInfo(...items) {
   const origin = {};
 
@@ -17,24 +19,9 @@ export function hasOriginInfo(origin) {
   );
 }
 
-export function getOriginLabel(origin, transportType) {
-  const flag = getCountryFlag(origin);
-  const transport = getTransportEmoji(transportType);
-  if (flag || transport) return [flag, transport].filter(Boolean).join(' ');
-
-  return origin.transportName || '';
-}
-
-export function getOriginTransportType(origin) {
-  const transportType = normalizeTransportType(origin?.transportType);
-  if (transportType) return transportType;
-
-  const transportName = origin?.transportName || '';
-  if (/air|flight|plane/i.test(transportName)) return 'air';
-  if (/road|ground|land|truck|car/i.test(transportName)) return 'road';
-  if (/sea|ocean|ship/i.test(transportName)) return 'sea';
-
-  return '';
+export function getOriginLabel(origin) {
+  const icons = { air: '✈️', road: '🚚', sea: '🚢' };
+  return [getCountryFlag(origin), icons[origin.transportType]].filter(Boolean).join(' ');
 }
 
 export function normalizeTransportType(value) {
@@ -49,13 +36,10 @@ export function getOriginTooltip(origin) {
   return [origin.countryName, origin.transportName].filter(Boolean).join(' · ');
 }
 
-function getTransportEmoji(transportType) {
-  const icons = { air: '✈️', road: '🚚', sea: '🚢' };
-  return icons[transportType] || '';
-}
-
 function getCountryFlag(origin) {
-  const code = getFlagCountryCode(origin?.countryCode || getCountryCodeByName(origin?.countryName));
+  const code = getFlagCountryCode(
+    origin.countryCode || getCountryFromText(origin.countryName || ''),
+  );
   if (!/^[A-Z]{2}$/.test(code)) return '';
 
   return [...code]
@@ -68,23 +52,4 @@ function getFlagCountryCode(code) {
 
   const normalized = code.trim().toUpperCase();
   return normalized === 'UK' ? 'GB' : normalized;
-}
-
-function getCountryCodeByName(countryName) {
-  const countries = {
-    USA: 'US',
-    'United States': 'US',
-    'United Kingdom': 'GB',
-    China: 'CN',
-    Turkey: 'TR',
-    Germany: 'DE',
-    Greece: 'GR',
-    Italy: 'IT',
-    Spain: 'ES',
-    Poland: 'PL',
-    Cyprus: 'CY',
-    Georgia: 'GE',
-  };
-
-  return countries[countryName] || '';
 }
