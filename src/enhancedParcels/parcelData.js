@@ -11,39 +11,43 @@ let timeFormatter;
 
 export const DATA_TTL = 5 * 60_000;
 
-export async function loadParcelData(cachedInfo, token, signal) {
+export async function loadParcelData(token, signal, onList, onProgress, cachedInfo = new Map()) {
   const options = {
     headers: { Authorization: getAuthorization(token), 'Accept-Language': 'en' },
     signal,
   };
   const list = await fetchJson(`${API_BASE}/front/cabinet/parcels?perPage=100`, options);
+  signal.throwIfAborted();
   const parcels = flattenParcels(list);
-  const activeParcels = parcels.filter((parcel) => parcel.status !== Number(TAKEOUT_STATUS));
+  onList(parcels);
+
+  const activeParcels = [...parcels.values()].filter(
+    (parcel) => parcel.status !== Number(TAKEOUT_STATUS),
+  );
 
   await mapWithConcurrency(activeParcels, EVENT_FETCH_CONCURRENCY, async (parcel) => {
-    const cached = cachedInfo.get(parcel.tracking);
+    signal.throwIfAborted();
+    let events;
     try {
-      const events = await fetchParcelEvents(parcel.id, options);
-      parcel.latestEvent = events.latestEvent;
-      parcel.eventCount = events.eventCount;
+      events = await fetchParcelEvents(parcel.id, options);
     } catch {
       signal.throwIfAborted();
-      parcel.latestEvent = cached?.latestEvent || null;
-      parcel.eventCount = cached?.eventCount;
+      events = cachedInfo.get(parcel.tracking);
+      if (events?.eventCount === undefined) return;
     }
+    signal.throwIfAborted();
+    const { latestEvent, eventCount } = events;
+    const next = { ...parcel, latestEvent, eventCount };
+    next.arrived = isArrivedParcel(next);
+    next.previewStatusText = getEventLabel(next.latestEvent);
+    next.processText = [formatDateTime(next.latestEvent?.date), parcel.processText]
+      .filter(Boolean)
+      .join(' · ');
+    parcels.set(parcel.tracking, next);
+    onProgress();
   });
 
-  return new Map(
-    parcels.map((parcel) => {
-      const next = {
-        ...parcel,
-        arrived: isArrivedParcel(parcel),
-        previewStatusText: getEventLabel(parcel.latestEvent),
-        processText: getProcessText(parcel),
-      };
-      return [parcel.tracking, next];
-    }),
-  );
+  return parcels;
 }
 
 export function readParcelDataCache(owner) {
@@ -112,25 +116,29 @@ async function mapWithConcurrency(items, limit, callback) {
 }
 
 function flattenParcels(list) {
-  const parcels = [];
+  const parcels = new Map();
 
   for (const flight of list?.data || []) {
     const expectedArrival = flight.attributes?.expectedArrivedDate;
+    const eta = formatDate(expectedArrival);
+    const processText = eta ? `ETA ${eta}` : '';
     const flightOrigin = getOriginInfo(flight);
     for (const locationType of ['deliveryLocations', 'locations']) {
       for (const location of flight.relationships?.[locationType]?.data || []) {
         const locationOrigin = getOriginInfo(location);
         for (const customer of location.relationships?.customers?.data || []) {
           for (const parcel of customer.relationships?.parcels?.data || []) {
-            const parcelOrigin = getOriginInfo(parcel);
+            const tracking = parcel.relationships?.parcelTrackings?.data?.[0]?.attributes?.tracking;
+            if (!tracking) continue;
 
-            parcels.push({
+            parcels.set(tracking, {
               id: parcel.id,
               status: Number(parcel.attributes?.status),
-              tracking: parcel.relationships?.parcelTrackings?.data?.[0]?.attributes?.tracking,
+              tracking,
               description: getParcelDescription(parcel.attributes),
               expectedArrival,
-              origin: mergeOriginInfo(parcelOrigin, locationOrigin, flightOrigin),
+              processText,
+              origin: mergeOriginInfo(getOriginInfo(parcel), locationOrigin, flightOrigin),
             });
           }
         }
@@ -138,7 +146,7 @@ function flattenParcels(list) {
     }
   }
 
-  return parcels.filter((parcel) => parcel.tracking);
+  return parcels;
 }
 
 function getParcelDescription(attributes) {
@@ -198,19 +206,7 @@ async function fetchParcelEvents(parcelId, options) {
   };
 }
 
-function getProcessText(parcel) {
-  const parts = [];
-  const eventDate = formatDateTime(parcel.latestEvent?.date);
-  const eta = formatDate(parcel.expectedArrival);
-
-  if (eventDate) parts.push(eventDate);
-  if (eta) parts.push(`ETA ${eta}`);
-
-  return parts.join(' · ');
-}
-
 function isArrivedParcel(parcel) {
-  if (parcel.eventCount === undefined) return undefined;
   if (!parcel.eventCount) return false;
   return (parcel.latestEvent?.type || parcel.latestEvent?.name) === 'DistributionInPickupLocation';
 }

@@ -60,15 +60,20 @@ import { renderRowSections } from './enhancedParcels/rowSections.js';
 const PAID_RE = /^(?:Paid|is paid|გადახდილია|оплачено)$/i;
 const AMOUNT_RE = /^(?:[\d.,]+\s*[₾$€¥£₺₽]|[₾$€¥£₺₽]\s*[\d.,]+)/;
 const parcelObserver = new MutationObserver((mutations) => {
-  for (const { target } of mutations) {
+  let pageChanged = false;
+  for (const { target, type } of mutations) {
     const element = target instanceof Element ? target : target.parentElement;
     const row = element?.closest(ROW_SELECTOR);
     if (row) renderedRows.delete(row);
+    if (!row || type !== 'attributes') pageChanged = true;
   }
-  scheduleEnhance();
+  if (pageChanged) scheduleEnhance();
+  else scheduleRows();
 });
 const statusPreviews = new WeakMap();
 let renderedRows = new WeakMap();
+let visibleRows;
+let pageDirty = false;
 let menuCommandId;
 let trimRaf;
 let parcelRequest;
@@ -151,6 +156,16 @@ function observeDom() {
 }
 
 function scheduleEnhance() {
+  pageDirty = true;
+  scheduleRows();
+}
+
+function scheduleRows() {
+  visibleRows = undefined;
+  scheduleRender();
+}
+
+function scheduleRender() {
   if (!document.documentElement.classList.contains(ROOT_CLASS) || trimRaf) return;
 
   trimRaf = requestAnimationFrame(() => {
@@ -166,12 +181,30 @@ function enhanceParcelsDom() {
 
   if (isDeclarationFormOpen()) return;
 
-  enhanceChrome();
-  enhanceTabsAndPanel();
-  enhanceLocations();
+  if (pageDirty) {
+    enhanceChrome();
+    enhanceTabsAndPanel();
+    enhanceLocations();
+  }
 
-  enhanceRows();
-  enhanceParcelLabels();
+  const scanRows = !visibleRows;
+  if (scanRows) {
+    visibleRows = enhanceRows();
+    renderOrigins(visibleRows);
+    hideEmptyGroups();
+  } else {
+    let changed = false;
+    for (const item of visibleRows) {
+      const info = parcelInfoByTracking.get(item.trackingCode);
+      if (item.parcelInfo === info) continue;
+      updateRowProgress(item, info);
+      changed = true;
+    }
+    if (!changed) return;
+  }
+  renderRowSections(visibleRows, scheduleRows, scanRows);
+  if (pageDirty) enhanceParcelLabels();
+  pageDirty = false;
 }
 
 function invalidateParcelData() {
@@ -194,13 +227,14 @@ function resetParcelData() {
       row.querySelector('.inex-enhanced-parcels__process')?.remove();
     }
   }
+  renderedRows = new WeakMap();
   setParcelInfo(new Map());
   nextParcelFetch = 0;
 }
 
 function setParcelInfo(info) {
   parcelInfoByTracking = info;
-  renderedRows = new WeakMap();
+  visibleRows = undefined;
 }
 
 function refreshParcelDataSoon() {
@@ -276,37 +310,59 @@ function enhanceLocations() {
 function enhanceRows() {
   pruneMovedElements();
 
-  const visibleRows = [];
+  const rows = [];
   for (const row of document.querySelectorAll(ROW_SELECTOR)) {
-    let item = renderedRows.get(row);
-    if (!item) {
-      item = enhanceRow(row);
-      if (!item) continue;
+    const cached = renderedRows.get(row);
+    const item = cached || readRow(row);
+    if (!item) continue;
+    const parcelInfo = parcelInfoByTracking.get(item.trackingCode);
+    if (cached && item.parcelInfo === parcelInfo) {
+      rows.push(item);
+      continue;
+    }
+    const takeout =
+      parcelInfo?.status === Number(TAKEOUT_STATUS) || matchesStatusText(item.status, TAKEOUT_RE);
+    row.classList.toggle(HIDDEN_CLASS, takeout);
+    if (takeout) {
+      renderedRows.delete(row);
+      continue;
+    }
+    if (!cached) {
+      enhanceRow(item);
       renderedRows.set(row, item);
     }
-    visibleRows.push(item);
+    updateTrackingDisplay(
+      item.tracking,
+      item.trackingCode,
+      item.description || parcelInfo?.description || '',
+    );
+    item.eta = getEtaTime(parcelInfo);
+    item.origin = parcelInfo?.origin;
+    updateRowProgress(item, parcelInfo);
+    rows.push(item);
   }
-
-  renderOrigins(visibleRows);
-  renderRowSections(visibleRows, scheduleEnhance);
-  hideEmptyGroups();
+  return rows;
 }
 
-function enhanceRow(row) {
-  add(row, 'row');
-  const [info, ...children] = [...row.children].filter(
-    (child) => !child.classList.contains(SIDE_CLASS),
-  );
+function readRow(row) {
+  const info = [...row.children].find((child) => !child.classList.contains(SIDE_CLASS));
   if (!info) return;
   const tracking = getTrackingElement(info);
-  const trackingCode = getTrackingCode(tracking);
-  const parcelInfo = parcelInfoByTracking.get(trackingCode);
-  const status = getRowStatus(row);
-  const takeout =
-    parcelInfo?.status === Number(TAKEOUT_STATUS) || matchesStatusText(status, TAKEOUT_RE);
-  row.classList.toggle(HIDDEN_CLASS, takeout);
-  if (takeout) return;
+  return {
+    row,
+    info,
+    tracking,
+    trackingCode: getTrackingCode(tracking),
+    status: getRowStatus(row),
+  };
+}
 
+function enhanceRow(item) {
+  const { row, info, tracking, status } = item;
+  add(row, 'row');
+  const children = [...row.children].filter(
+    (child) => child !== info && !child.classList.contains(SIDE_CLASS),
+  );
   add(info, 'row-info');
   add(tracking, 'tracking');
   add(status, 'status');
@@ -328,32 +384,20 @@ function enhanceRow(row) {
   moveElement(declaration, actions);
   moveElement(price, actions);
   moveElement(paid, actions);
-  updateStatusDisplay(status, parcelInfo);
-  const arrived = isArrivedRow(status, parcelInfo);
-  enhanceInfo({ info, side, tracking, trackingCode, status, parcelInfo, arrived });
+  enhanceInfo(item, side);
   enhancePrice(price);
   movePaidPriceToTooltip(price, paid);
-
-  const eventCount = parcelInfo?.eventCount ?? 0;
-  row.classList.toggle('inex-enhanced-parcels__row--pending', !arrived && !eventCount);
-  return {
-    row,
-    tracking,
-    origin: parcelInfo?.origin,
-    arrived,
-    eventCount,
-    eta: getEtaTime(parcelInfo),
-  };
 }
 
-function enhanceInfo({ info, side, tracking, trackingCode, status, parcelInfo, arrived }) {
+function enhanceInfo(item, side) {
+  const { info, tracking, trackingCode, status } = item;
   findByClasses('*', ['h-10', 'w-10', 'rounded-full'], info)?.classList.toggle(HIDDEN_CLASS, true);
   add(info.firstElementChild, 'row-content');
   const body = add(findByClasses('div', ['flex-col', 'justify-center'], info), 'row-body');
   const meta = add(findByClasses('div', ['flex-wrap'], info), 'meta');
 
   if (tracking?.parentElement) add(tracking.parentElement, 'tracking-line');
-  const statusCell = ensureStatusCell(side, status);
+  item.statusCell = ensureStatusCell(side, status);
 
   for (const empty of body?.querySelectorAll('div:empty') || [])
     empty.classList.toggle(HIDDEN_CLASS, true);
@@ -369,9 +413,17 @@ function enhanceInfo({ info, side, tracking, trackingCode, status, parcelInfo, a
   if (descriptionSource && descriptionSource.element !== body)
     descriptionSource.element.classList.toggle('inex-enhanced-parcels__description', true);
 
-  const description = descriptionSource?.text || parcelInfo?.description || '';
+  item.description = descriptionSource?.text;
+}
 
-  updateTrackingDisplay(tracking, trackingCode, description);
+function updateRowProgress(item, parcelInfo) {
+  const { row, status, statusCell } = item;
+  updateStatusDisplay(status, parcelInfo);
+  const arrived = isArrivedRow(status, parcelInfo);
+  item.parcelInfo = parcelInfo;
+  item.arrived = arrived;
+  item.eventCount = parcelInfo?.eventCount ?? 0;
+  row.classList.toggle('inex-enhanced-parcels__row--pending', !arrived && !item.eventCount);
   statusCell?.classList.toggle(HIDDEN_CLASS, arrived);
   status?.classList.toggle(HIDDEN_CLASS, arrived);
   updateProcessLine(statusCell, parcelInfo, arrived);
@@ -853,18 +905,35 @@ function ensureParcelData() {
     nextParcelFetch = cached.fetchedAt + DATA_TTL;
     if (Date.now() < nextParcelFetch) return;
   }
+  const previous = parcelInfoByTracking;
   parcelRequest = new AbortController();
   const { signal } = parcelRequest;
-  loadParcelData(parcelInfoByTracking, token, signal)
-    .then((info) => {
-      if (signal.aborted || getAccessToken() !== token || getAuthorType() !== authorType) return;
+  function isCurrent() {
+    if (signal.aborted) return false;
+    if (getAccessToken() === token && getAuthorType() === authorType) return true;
+    resetParcelData();
+    scheduleRender();
+    return false;
+  }
+  loadParcelData(
+    token,
+    signal,
+    (info) => {
+      if (!isCurrent()) return;
       setParcelInfo(info);
+      scheduleRender();
+    },
+    scheduleRender,
+    previous,
+  )
+    .then((info) => {
+      if (!isCurrent()) return;
       nextParcelFetch = Date.now() + DATA_TTL;
       writeParcelDataCache(info, owner);
-      scheduleEnhance();
     })
     .catch(() => {
-      if (!signal.aborted) nextParcelFetch = Date.now() + 30_000;
+      if (!isCurrent()) return;
+      nextParcelFetch = Date.now() + 30_000;
     })
     .finally(() => {
       if (!signal.aborted) parcelRequest = undefined;

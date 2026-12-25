@@ -8,7 +8,7 @@ import { setTextContent } from './dom.js';
 
 const collapsedSections = new Set();
 
-export function renderRowSections(rows, scheduleEnhance) {
+export function renderRowSections(rows, scheduleEnhance, scanRows) {
   const panel =
     rows[0]?.row.closest('.inex-enhanced-parcels__panel') ||
     document.querySelector('.inex-enhanced-parcels__panel');
@@ -18,7 +18,7 @@ export function renderRowSections(rows, scheduleEnhance) {
   const active = [];
   for (const item of rows) {
     const { row } = item;
-    if (panel.contains(row)) flattenRowAncestors(row, panel);
+    if (scanRows && panel.contains(row)) flattenRowAncestors(row, panel);
     if (item.arrived) arrived.push(item);
     else active.push(item);
   }
@@ -48,13 +48,23 @@ export function renderRowSections(rows, scheduleEnhance) {
 
     placeSectionDivider(panel, divider, dividerAnchor);
     dividerAnchor = divider;
-    divider.style.order = String(order++);
+    setOrder(divider, order++);
     for (const { row } of section.rows) {
-      row.style.order = String(order++);
-      row.classList.toggle(SECTION_COLLAPSED_CLASS, collapsed);
-      orderRowDetails(row, order++, collapsed);
+      const moved = setOrder(row, order++);
+      if (scanRows || moved || row.classList.contains(SECTION_COLLAPSED_CLASS) !== collapsed) {
+        row.classList.toggle(SECTION_COLLAPSED_CLASS, collapsed);
+        orderRowDetails(row, order, collapsed);
+      }
+      order++;
     }
   }
+}
+
+function setOrder(element, order) {
+  const value = String(order);
+  if (element.style.order === value) return false;
+  element.style.order = value;
+  return true;
 }
 
 function placeSectionDivider(parent, divider, anchor) {
@@ -76,7 +86,7 @@ function orderRowDetails(row, order, collapsed) {
 
   while (element && !element.matches?.(ROW_SELECTOR)) {
     if (!element.classList.contains(SECTION_CLASS)) {
-      element.style.order = String(order);
+      setOrder(element, order);
       element.classList.toggle(SECTION_COLLAPSED_CLASS, collapsed);
     }
     element = element.nextElementSibling;
