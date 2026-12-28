@@ -45,7 +45,11 @@ test('publishes names and ETA, then completed events while another request is pe
   const slow = Promise.withResolvers();
   const ready = Promise.withResolvers();
   const requested = [];
-  mockParcels(t, [parcel(1), parcel(2), parcel(3, 5)], (id) => {
+  const declared = parcel(2);
+  delete declared.attributes.description;
+  const items = [{ attributes: { description: 'Desk lamp' } }];
+  declared.relationships.declaration = { data: { relationships: { items: { data: items } } } };
+  mockParcels(t, [parcel(1), declared, parcel(3, 5)], (id) => {
     requested.push(id);
     return id === 1 ? slow.promise : event('DistributionInPickupLocation');
   });
@@ -60,6 +64,7 @@ test('publishes names and ETA, then completed events while another request is pe
   );
   await ready.promise;
   assert.equal(list.get('XX1').description, 'Order 1');
+  assert.equal(list.get('XX2').description, 'Desk lamp');
   assert.match(list.get('XX1').processText, /^ETA /);
   assert.equal(list.get('XX1').arrived, undefined);
   assert.equal(list.get('XX2').arrived, true);

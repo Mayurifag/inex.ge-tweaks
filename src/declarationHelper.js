@@ -1,5 +1,6 @@
 import { GM_addStyle } from '$';
 import { getCountryFromText } from './countries.js';
+import { updateDeclarationDialog } from './declarationDialog.js';
 import {
   DECLARATION_ACTION_RE,
   DECLARATION_MODAL_RE,
@@ -48,8 +49,11 @@ const OTHER_RE =
   /^(?:other\b|uncertain\b|unknown\b|სხვა|გაურკვეველი|უცნობი|другое|прочее|неизвест)/i;
 const REMEMBERED_COUNTRY_TTL = 10_000;
 const HIDDEN_AI_ATTRIBUTE = 'data-inex-ai-hidden';
-const CATEGORY_STYLE = `
+const DECLARATION_STYLE = `
 [data-inex-auto-total],
+[data-inex-cashback],
+form > .mt-4:has(> [data-inex-cashback]:only-child),
+[data-inex-sender]:not(:focus-within) > [role="listbox"],
 [data-inex-ai-hidden] {
   display: none !important;
 }
@@ -87,7 +91,6 @@ let lastCountryCode = '';
 let lastCountryRememberedAt = 0;
 let activeDeclarationForm;
 const editedForms = new WeakSet();
-let lastDeclarationFormInteractionAt = 0;
 const clickedManualButtons = new WeakSet();
 const defaultedFields = new WeakSet();
 const automaticTotals = new WeakMap();
@@ -96,7 +99,7 @@ let pendingSelect;
 const categoryTranslations = new Map([['გაურკვეველი კატეგორია', 'Unknown category']]);
 
 export function applyDeclarationHelper() {
-  GM_addStyle(CATEGORY_STYLE);
+  GM_addStyle(DECLARATION_STYLE);
   bindDeclarationClicks();
   bindDeclarationUserInteractions();
 }
@@ -105,8 +108,8 @@ export function updateDeclarationHelper() {
   if (!isParcelsPath() || !document.body) {
     declarationObserver.disconnect();
     activeDeclarationForm = undefined;
+    updateDeclarationDialog();
     lastCountryCode = '';
-    lastDeclarationFormInteractionAt = 0;
     return;
   }
   declarationObserver.observe(document.body, { childList: true, subtree: true });
@@ -150,30 +153,52 @@ function bindDeclarationClicks() {
 function enhanceDeclarationSetup() {
   if (!isParcelsPath()) return;
 
-  const modal = document.getElementById('modal-root');
-  const root = modal?.textContent.trim()
-    ? modal
-    : [...document.querySelectorAll('[role="dialog"], [class*="fixed"][class*="inset-0"]')].find(
-        (dialog) => DECLARATION_MODAL_RE.test(dialog.textContent),
-      );
+  const root = [...document.querySelectorAll('[role="dialog"], .fixed.inset-0, #modal-root')].find(
+    (dialog) => DECLARATION_MODAL_RE.test(dialog.textContent),
+  );
   const form = [...(root || document).querySelectorAll('form')].find(isDeclarationForm);
   if (root || form) enhanceInvoiceControls(root || form, form);
-  if (form && form !== activeDeclarationForm) loadCategoryTranslations();
+  const formChanged = form !== activeDeclarationForm;
+  if (formChanged) updateDeclarationDialog(form);
   activeDeclarationForm = form;
   if (!form) return;
-  translateCategorySelects(form);
-  translateVisibleCategoryOptions();
+  hideCashbackOffer(form);
+  const categories = findCustomSelects(form, CATEGORY_RE);
+  if (categories.length) {
+    if (formChanged) loadCategoryTranslations();
+    for (const select of categories) {
+      translateCategorySelect(select);
+      translateVisibleCategoryOptions(select);
+    }
+  }
   const fields = getDeclarationFields(form);
   fillQuantityDefaults(fields.quantities);
   syncTotalFromItems(fields);
-  if (shouldLeaveFormAlone(form)) return;
 
   const countryCode = detectCountryCode(form);
   const defaults = COUNTRY_DEFAULTS[countryCode] || {};
 
   fillSenderOrigin(fields.sender, defaults.origin);
-  defaultCustomSelect(form, CATEGORY_RE, OTHER_RE);
-  defaultCustomSelect(form, CURRENCY_RE, CURRENCY_PATTERNS[defaults.currency]);
+  if (editedForms.has(form)) return;
+  defaultCustomSelect(form, categories, OTHER_RE);
+  defaultCustomSelect(
+    form,
+    findCustomSelects(form, CURRENCY_RE),
+    CURRENCY_PATTERNS[defaults.currency],
+  );
+}
+
+function hideCashbackOffer(form) {
+  const terms = form.querySelector('a[href$="/intelexpress-cashback/terms"]');
+  const card = terms?.closest('div.border');
+  if (!card || !form.contains(card)) return;
+  const fields = card.querySelectorAll('input, textarea, select, button:not([role="checkbox"])');
+  card.toggleAttribute(
+    'data-inex-cashback',
+    fields.length === 1 &&
+      fields[0].type === 'checkbox' &&
+      /inteliexpress card/i.test(card.textContent),
+  );
 }
 
 function loadCategoryTranslations() {
@@ -221,10 +246,6 @@ function getCategoryHeaders() {
   return headers;
 }
 
-function translateCategorySelects(form) {
-  for (const select of findCustomSelects(form, CATEGORY_RE)) translateCategorySelect(select);
-}
-
 function translateCategorySelect(select) {
   const input = select?.querySelector('input');
   if (!(select instanceof HTMLElement) || !(input instanceof HTMLInputElement)) return;
@@ -239,8 +260,8 @@ function translateCategorySelect(select) {
   select.dataset.inexCategoryLabel = translation;
 }
 
-function translateVisibleCategoryOptions() {
-  for (const option of document.querySelectorAll('li span')) {
+function translateVisibleCategoryOptions(select) {
+  for (const option of select.querySelectorAll('li span')) {
     const original = normalizeText(option.textContent);
     const translation = categoryTranslations.get(original);
     if (!translation || !isVisible(option)) continue;
@@ -265,7 +286,6 @@ function markDeclarationUserInteraction(event) {
   if (!form || !isDeclarationForm(form)) return;
 
   editedForms.add(form);
-  lastDeclarationFormInteractionAt = Date.now();
   if (event.type === 'input') {
     defaultedFields.add(target);
     const fields = getDeclarationFields(form);
@@ -274,10 +294,6 @@ function markDeclarationUserInteraction(event) {
   }
   scheduleDeclarationHelper();
   if (event.type === 'click') setTimeout(scheduleDeclarationHelper, 300);
-}
-
-function shouldLeaveFormAlone(form) {
-  return editedForms.has(form) || Date.now() - lastDeclarationFormInteractionAt < 5000;
 }
 
 export function isAiAction(text) {
@@ -330,6 +346,7 @@ export function hasDeclarationInteraction() {
 export function isDeclarationForm(form) {
   const text = normalizeText(form.textContent);
   return (
+    (CURRENCY_RE.test(text) && /total invoice amount/i.test(text)) ||
     (QUANTITY_RE.test(text) && ITEM_COST_RE.test(text)) ||
     (SENDER_ORIGIN_RE.test(text) && (CURRENCY_RE.test(text) || CATEGORY_RE.test(text))) ||
     (DECLARATION_MODAL_RE.test(form.closest('#modal-root, [role="dialog"]')?.textContent || text) &&
@@ -351,11 +368,18 @@ function fillQuantityDefaults(quantities) {
 }
 
 function fillSenderOrigin(input, origin) {
-  if (!origin || !input || defaultedFields.has(input)) return;
+  if (!origin || !input || defaultedFields.has(input) || input === document.activeElement) return;
 
   defaultedFields.add(input);
   if (getFieldValue(input)) return;
 
+  const container = input.closest('.relative.w-full');
+  if (container) {
+    container.toggleAttribute('data-inex-sender', true);
+    input.addEventListener('focus', () => container.removeAttribute('data-inex-sender'), {
+      once: true,
+    });
+  }
   setFieldValue(input, origin);
 }
 
@@ -416,10 +440,10 @@ function formatAmount(value) {
     .replace(/(\.\d)0$/, '$1');
 }
 
-function defaultCustomSelect(form, labelPattern, optionPattern) {
+function defaultCustomSelect(form, selects, optionPattern) {
   if (!optionPattern || pendingSelect) return;
 
-  for (const select of findCustomSelects(form, labelPattern)) {
+  for (const select of selects) {
     const input = select.querySelector('input');
     const trigger = select.firstElementChild;
     if (!input || input.matches(':disabled') || getFieldValue(input) || !canAutoClick(trigger))
@@ -440,7 +464,7 @@ function defaultCustomSelect(form, labelPattern, optionPattern) {
         !input.isConnected ||
         input.matches(':disabled') ||
         form !== activeDeclarationForm ||
-        shouldLeaveFormAlone(form)
+        editedForms.has(form)
       )
         return;
       if (!getFieldValue(input))
@@ -570,6 +594,7 @@ function rememberCountryFrom(control) {
 
 function detectCountryCode(form) {
   return (
+    getCountryFromOriginAttribute(form.closest(ROW_SELECTOR)) ||
     getRememberedCountryCode() ||
     getCountryFromText(form.closest('[role="dialog"]')?.textContent || '') ||
     getOnlyVisibleOriginCountry() ||

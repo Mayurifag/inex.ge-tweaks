@@ -135,7 +135,7 @@ function flattenParcels(list) {
               id: parcel.id,
               status: Number(parcel.attributes?.status),
               tracking,
-              description: getParcelDescription(parcel.attributes),
+              description: getParcelDescription(parcel),
               expectedArrival,
               processText,
               origin: mergeOriginInfo(getOriginInfo(parcel), locationOrigin, flightOrigin),
@@ -149,7 +149,11 @@ function flattenParcels(list) {
   return parcels;
 }
 
-function getParcelDescription(attributes) {
+function getParcelDescription({ attributes, relationships }) {
+  const items = relationships?.declaration?.data?.relationships?.items?.data;
+  const description = items?.[0]?.attributes?.description;
+  if (typeof description === 'string' && description.trim()) return description.trim();
+
   for (const key of ['description', 'comment', 'title', 'name', 'itemDescription', 'productName']) {
     const value = attributes?.[key];
     if (typeof value === 'string' && value.trim()) return value.trim();

@@ -70,7 +70,6 @@ const parcelObserver = new MutationObserver((mutations) => {
   if (pageChanged) scheduleEnhance();
   else scheduleRows();
 });
-const statusPreviews = new WeakMap();
 let renderedRows = new WeakMap();
 let visibleRows;
 let pageDirty = false;
@@ -221,7 +220,10 @@ function resetParcelData() {
     for (const row of document.querySelectorAll(ROW_SELECTOR)) {
       const tracking = row.querySelector(`[${TRACKING_CODE_ATTRIBUTE}]`);
       updateTrackingDisplay(tracking, getTrackingCode(tracking), '');
-      updateStatusDisplay(getRowStatus(row));
+      updateStatusDisplay(
+        row.querySelector('.inex-enhanced-parcels__status-cell'),
+        getRowStatus(row),
+      );
       updateOriginIndicator(tracking);
       row.removeAttribute(ORIGIN_ATTRIBUTE);
       row.querySelector('.inex-enhanced-parcels__process')?.remove();
@@ -250,8 +252,9 @@ function enhanceChrome() {
     findByClasses('div', ['sticky', 'top-0', 'h-16', 'md:hidden']),
     'mobile-header',
   );
-  add(findByClasses('div', ['fixed', 'top-24', 'w-72']), 'sidebar');
-  add(findByClasses('div', ['md:ml-72', 'md:mt-24']), 'content');
+  add(findByClasses('nav', ['fixed', 'top-24', 'dashboard-sider-width']), 'sidebar');
+  add(findByClasses('button', ['fixed', 'dashboard-sider-width']), 'sidebar-toggle');
+  add(findByClasses('div', ['dashboard-sider-width', 'md:mt-24']), 'content');
   hideAccountName(header);
   hideAccountName(mobileHeader);
   hideNotifications(header, mobileHeader);
@@ -265,18 +268,17 @@ function enhanceChrome() {
 }
 
 function enhanceTabsAndPanel() {
-  add(findByClasses('div', ['flex-col', 'gap-y-3', 'px-3']), 'page');
   add(findByClasses('div', ['sticky', 'top-0', 'z-10', 'bg-white']), 'tabs-wrap');
   const tabs = add(findByClasses('div', ['no-scrollbar', 'overflow-x-scroll']), 'tabs');
-  add(findByClasses('div', ['subtle-scrollbar', 'overflow-y-auto']), 'scroll');
-  const panel = add(
-    findByClasses('div', ['rounded-lg', 'bg-additional-background-2', 'md:p-6']),
-    'panel',
-  );
-  add(panel?.firstElementChild, 'panel-header');
+  const scroll = add(findByClasses('div', ['subtle-scrollbar', 'overflow-y-auto']), 'scroll');
+  add(scroll?.parentElement, 'page');
+  const panel = add(scroll?.querySelector(':scope > .card-pad'), 'panel');
+  const header = add(panel?.firstElementChild, 'panel-header');
 
-  document.querySelector('[title="Toggle filters"]')?.classList.toggle(HIDDEN_CLASS, true);
-  document.querySelector('form[class*="2xl:flex-row"]')?.classList.toggle(HIDDEN_CLASS, true);
+  for (const filter of header?.querySelectorAll('button:has(.lucide-filter)') || []) {
+    filter.classList.toggle(HIDDEN_CLASS, true);
+  }
+  panel?.querySelector('form[class~="2xl:flex-row"]')?.classList.toggle(HIDDEN_CLASS, true);
 
   for (const tab of tabs?.children || []) {
     add(tab, 'tab');
@@ -345,11 +347,14 @@ function enhanceRows() {
 }
 
 function readRow(row) {
-  const info = [...row.children].find((child) => !child.classList.contains(SIDE_CLASS));
+  const main = row.firstElementChild;
+  const info = main?.firstElementChild;
   if (!info) return;
   const tracking = getTrackingElement(info);
+  if (!tracking) return;
   return {
     row,
+    main,
     info,
     tracking,
     trackingCode: getTrackingCode(tracking),
@@ -358,25 +363,24 @@ function readRow(row) {
 }
 
 function enhanceRow(item) {
-  const { row, info, tracking, status } = item;
+  const { row, main, info, tracking, status } = item;
   add(row, 'row');
-  const children = [...row.children].filter(
+  add(main, 'row-main');
+  const children = [...main.children].filter(
     (child) => child !== info && !child.classList.contains(SIDE_CLASS),
   );
   add(info, 'row-info');
   add(tracking, 'tracking');
-  add(status, 'status');
-  const side = ensureSideCell(row);
+  status?.classList.toggle(HIDDEN_CLASS, true);
+  const side = ensureSideCell(main);
   const actions = ensureActionsCell(side);
   const candidates = [...actions.children, ...children];
   updateRowInvoiceControls(row);
   const price = add(candidates.find(isPriceElement), 'price');
   const paid = getRowPaidElement(candidates);
-  const declaration =
-    candidates.find(
-      (element) => getRowDeclarationButton(element) || isDeclarationStatusElement(element),
-    ) ||
-    (children.length > 1 && children[0] !== price && children[0] !== paid ? children[0] : null);
+  const declaration = candidates.find(
+    (element) => getRowDeclarationButton(element) || isDeclarationStatusElement(element),
+  );
 
   add(declaration, 'declaration');
   normalizeDeclarationControl(declaration);
@@ -390,42 +394,36 @@ function enhanceRow(item) {
 }
 
 function enhanceInfo(item, side) {
-  const { info, tracking, trackingCode, status } = item;
+  const { info, tracking } = item;
   findByClasses('*', ['h-10', 'w-10', 'rounded-full'], info)?.classList.toggle(HIDDEN_CLASS, true);
   add(info.firstElementChild, 'row-content');
   const body = add(findByClasses('div', ['flex-col', 'justify-center'], info), 'row-body');
   const meta = add(findByClasses('div', ['flex-wrap'], info), 'meta');
 
-  if (tracking?.parentElement) add(tracking.parentElement, 'tracking-line');
-  item.statusCell = ensureStatusCell(side, status);
+  add(tracking.parentElement, 'tracking-line');
+  item.statusCell = ensureStatusCell(side);
 
   for (const empty of body?.querySelectorAll('div:empty') || [])
     empty.classList.toggle(HIDDEN_CLASS, true);
   hidePaidItemCost(meta);
-  for (const website of meta?.querySelectorAll('a[href]') || [])
+  for (const website of meta?.querySelectorAll(':scope > a[href], :scope > span.underline') || [])
     website.classList.toggle(HIDDEN_CLASS, true);
   for (const dot of findAllByClasses(meta, ['h-1', 'w-1']))
     dot.classList.toggle(HIDDEN_CLASS, true);
-  for (const icon of status?.querySelectorAll('svg') || [])
-    icon.classList.toggle(HIDDEN_CLASS, true);
 
-  const descriptionSource = tracking && getDescriptionSource(body, tracking, status, trackingCode);
-  if (descriptionSource && descriptionSource.element !== body)
-    descriptionSource.element.classList.toggle('inex-enhanced-parcels__description', true);
-
-  item.description = descriptionSource?.text;
+  const description = add(meta?.querySelector(':scope > div > span.truncate'), 'description');
+  item.description = normalizeText(description?.textContent || '');
 }
 
 function updateRowProgress(item, parcelInfo) {
   const { row, status, statusCell } = item;
-  updateStatusDisplay(status, parcelInfo);
+  updateStatusDisplay(statusCell, status, parcelInfo);
   const arrived = isArrivedRow(status, parcelInfo);
   item.parcelInfo = parcelInfo;
   item.arrived = arrived;
   item.eventCount = parcelInfo?.eventCount ?? 0;
   row.classList.toggle('inex-enhanced-parcels__row--pending', !arrived && !item.eventCount);
   statusCell?.classList.toggle(HIDDEN_CLASS, arrived);
-  status?.classList.toggle(HIDDEN_CLASS, arrived);
   updateProcessLine(statusCell, parcelInfo, arrived);
 }
 
@@ -468,7 +466,9 @@ function hidePaidItemCost(meta) {
 
 function getTrackingElement(info) {
   return (
-    findByClasses('*', ['[direction:ltr]'], info) || findByClasses('*', ['[direction:rtl]'], info)
+    info.querySelector('.truncate-start') ||
+    findByClasses('*', ['[direction:ltr]'], info) ||
+    findByClasses('*', ['[direction:rtl]'], info)
   );
 }
 
@@ -607,37 +607,36 @@ function updateProcessLine(statusCell, info, arrived) {
   setTextContent(process, info.processText);
 }
 
-function updateStatusDisplay(status, info) {
-  if (!status) return;
-  const previous = statusPreviews.get(status);
-  const current = status.textContent;
-  const original = current === previous?.preview ? previous.original : current;
-  const preview = info?.previewStatusText;
-  if (preview) statusPreviews.set(status, { original, preview });
-  else statusPreviews.delete(status);
-  setTextContent(status, preview || original);
+function updateStatusDisplay(cell, status, info) {
+  const badge = cell?.querySelector('.inex-enhanced-parcels__status');
+  if (!badge) return;
+  const text = info?.previewStatusText || normalizeText(status?.textContent || '');
+  setTextContent(badge, text);
+  badge.classList.toggle(HIDDEN_CLASS, !text);
 }
 
-function ensureSideCell(row) {
-  let side = row.querySelector(`:scope > .${SIDE_CLASS}`);
+function ensureSideCell(main) {
+  let side = main.querySelector(`:scope > .${SIDE_CLASS}`);
   if (!side) {
     side = document.createElement('span');
     side.className = SIDE_CLASS;
-    row.append(side);
+    main.append(side);
   }
 
   return side;
 }
 
-function ensureStatusCell(side, status) {
+function ensureStatusCell(side) {
   let cell = side.querySelector(':scope > .inex-enhanced-parcels__status-cell');
   if (!cell) {
     cell = document.createElement('span');
     cell.className = 'inex-enhanced-parcels__status-cell';
+    const badge = document.createElement('span');
+    badge.className = 'inex-enhanced-parcels__status';
+    cell.append(badge);
     side.prepend(cell);
   }
 
-  moveElement(status, cell);
   return cell;
 }
 
@@ -686,6 +685,10 @@ function normalizeDeclarationControl(declaration) {
   if (!button) return;
 
   setTextContent(button.querySelector('span') || button, 'Needs Declaration');
+  const label = button.previousElementSibling;
+  if (label && normalizeText(label.textContent) === 'Needs Declaration') {
+    label.classList.toggle(HIDDEN_CLASS, true);
+  }
   if (button.ariaLabel !== 'Needs Declaration') button.ariaLabel = 'Needs Declaration';
   if (button.title !== 'Create declaration') button.title = 'Create declaration';
 }
@@ -813,49 +816,17 @@ function storeOriginInfo(row, origin) {
   if (row.getAttribute(ORIGIN_ATTRIBUTE) !== value) row.setAttribute(ORIGIN_ATTRIBUTE, value);
 }
 
-function getDescriptionSource(body, tracking, status, trackingCode) {
-  if (!body) return null;
-
-  const trackingLine = tracking?.parentElement;
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const text = normalizeText(node.nodeValue || '');
-      const parent = node.parentElement;
-      if (!text || text === trackingCode || !parent) return NodeFilter.FILTER_REJECT;
-      if (parent.closest(`.${HIDDEN_CLASS}`)) return NodeFilter.FILTER_REJECT;
-      if (trackingLine?.contains(parent) || status?.contains(parent))
-        return NodeFilter.FILTER_REJECT;
-      if (isDescriptionNoise(text)) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-
-  if (!walker.nextNode()) return null;
-
-  return {
-    text: normalizeText(walker.currentNode.nodeValue || ''),
-    element: walker.currentNode.parentElement,
-  };
-}
-
 function isArrivedRow(status, info) {
   if (info && typeof info.arrived === 'boolean') return info.arrived;
   return matchesStatusText(status, ARRIVED_RE);
 }
 
 function getRowStatus(row) {
-  return (
-    row.querySelector('.inex-enhanced-parcels__status') ||
-    findByClasses('div', ['rounded-full', 'tracking-1'], row)
-  );
+  return row.querySelector('.rounded-full.tracking-1, .absolute.right-0.top-0.rounded-bl-lg');
 }
 
 function matchesStatusText(element, pattern) {
   return pattern.test(normalizeText(element?.textContent || ''));
-}
-
-function isDescriptionNoise(text) {
-  return AMOUNT_RE.test(text) || PAID_RE.test(text) || /^[·•]$/.test(text);
 }
 
 function prettifyPackageName(value) {

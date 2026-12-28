@@ -129,10 +129,7 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__panel :is(h1, h2, h3, h4) {
 }
 
 html.inex-enhanced-parcels .inex-enhanced-parcels__row {
-  display: grid !important;
-  grid-template-columns: minmax(320px, 38%) minmax(460px, 1fr);
-  gap: 5px 14px !important;
-  align-items: center !important;
+  gap: 5px !important;
   min-height: 48px !important;
   padding: 8px 10px !important;
   border: 1px solid var(--inex-border-soft, currentcolor) !important;
@@ -142,11 +139,18 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__row {
   font-weight: 400 !important;
 }
 
-html.inex-enhanced-parcels .inex-enhanced-parcels__row * {
+html.inex-enhanced-parcels .inex-enhanced-parcels__row-main {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) minmax(500px, 60%) auto;
+  gap: 5px 10px !important;
+  align-items: center !important;
+}
+
+html.inex-enhanced-parcels .inex-enhanced-parcels__row :not(.fixed *) {
   font-weight: 400 !important;
 }
 
-html.inex-enhanced-parcels .inex-enhanced-parcels__row--pending {
+html.inex-enhanced-parcels .inex-enhanced-parcels__row--pending:not(:has(.fixed)) {
   opacity: 0.78;
 }
 
@@ -259,8 +263,9 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__status-cell {
 
 html.inex-enhanced-parcels .inex-enhanced-parcels__side {
   grid-column: 2;
+  grid-row: 1;
   display: grid !important;
-  grid-template-columns: minmax(240px, 1fr) max-content;
+  grid-template-columns: minmax(0, 1fr) max-content;
   gap: 8px !important;
   align-items: center !important;
   min-width: 0;
@@ -351,7 +356,12 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__declaration * {
 }
 
 html.inex-enhanced-parcels .inex-enhanced-parcels__price {
+  width: auto !important;
   justify-content: flex-end !important;
+  gap: 6px !important;
+}
+
+html.inex-enhanced-parcels .inex-enhanced-parcels__price .flex-wrap {
   gap: 6px !important;
 }
 
@@ -418,15 +428,25 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__paid {
     height: 32px !important;
   }
 
+  html.inex-enhanced-parcels .inex-enhanced-parcels__account-shell {
+    padding-block: 4px !important;
+  }
+
+  html.inex-enhanced-parcels [class~='[--dashboard-sider-width:18rem]'] {
+    --dashboard-sider-width: 220px;
+  }
+
   html.inex-enhanced-parcels .inex-enhanced-parcels__sidebar {
     top: 48px !important;
-    width: 220px !important;
     height: calc(100vh - 48px) !important;
+  }
+
+  html.inex-enhanced-parcels .inex-enhanced-parcels__sidebar-toggle {
+    top: 60px !important;
   }
 
   html.inex-enhanced-parcels .inex-enhanced-parcels__content {
     margin-top: 48px !important;
-    margin-left: 220px !important;
     padding-top: 8px !important;
     padding-right: 16px !important;
     padding-left: 16px !important;
@@ -461,12 +481,23 @@ html.inex-enhanced-parcels .inex-enhanced-parcels__paid {
 }
 
 @media (width < 1100px) {
-  html.inex-enhanced-parcels :is(.inex-enhanced-parcels__row, .inex-enhanced-parcels__side) {
+  html.inex-enhanced-parcels :is(.inex-enhanced-parcels__row-main, .inex-enhanced-parcels__side) {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  html.inex-enhanced-parcels .inex-enhanced-parcels__row-main > .absolute {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+  }
+
+  html.inex-enhanced-parcels .inex-enhanced-parcels__row-info {
+    padding-right: 40px;
   }
 
   html.inex-enhanced-parcels .inex-enhanced-parcels__side {
     grid-column: 1;
+    grid-row: 2;
   }
 
   html.inex-enhanced-parcels .inex-enhanced-parcels__actions {

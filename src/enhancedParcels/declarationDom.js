@@ -11,6 +11,7 @@ import {
 } from './constants.js';
 import { isInteractiveTarget, normalizeText } from './dom.js';
 import { hasDeclarationInteraction, isAiAction, isDeclarationForm } from '../declarationHelper.js';
+import { closeDeclarationDialog } from '../declarationDialog.js';
 
 const originalPositions = new Map();
 
@@ -60,12 +61,16 @@ export function bindDeclarationEvents(refreshParcelDataSoon, invalidateParcelDat
         hasDeclarationInteraction() ||
         document.querySelector(
           'form :is(input, textarea, select):focus, [aria-expanded="true"][role="combobox"]',
-        ) ||
-        (!isDeclarationFormOpen() && !isParcelDetailsModalOpen())
+        )
       ) {
         return;
       }
 
+      if (isDeclarationFormOpen()) {
+        closeDeclarationDialog();
+        return;
+      }
+      if (!isParcelDetailsModalOpen()) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       location.reload();

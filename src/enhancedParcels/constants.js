@@ -18,9 +18,8 @@ export const USER_DETAIL_LABEL_RE =
   /^(?:User|Customer|Receiver Client|Subuser|Trustee|მომხმარებელი|მიმღები მომხმარებელი|ქვემომხმარებელი|მინდობილი პირი)(?:\s*[/|]\s*(?:User|Customer|Receiver Client|Subuser|Trustee|მომხმარებელი|მიმღები მომხმარებელი|ქვემომხმარებელი|მინდობილი პირი))*:?$/i;
 export const SYSTEM_USER_RE =
   /^(?:System|System user|Current user|სისტემა|სისტემური მომხმარებელი|მიმდინარე მომხმარებელი)$/i;
-export const ROW_SELECTOR =
-  'div[class*="cursor-pointer"][class*="bg-additional-background-2"][class*="p-4"][class*="lg:flex-row"]';
 export const GROUP_SELECTOR = 'div[class*="mt-2"][class*="px-2.5"]';
+export const ROW_SELECTOR = `${GROUP_SELECTOR} .cursor-pointer.bg-additional-background-2.p-4`;
 export const OBSERVED_ATTRIBUTES = [
   'class',
   'style',
@@ -30,7 +29,7 @@ export const OBSERVED_ATTRIBUTES = [
   'hidden',
 ];
 export const DECLARATION_MODAL_RE =
-  /add declaration|update declaration|upload invoice|invoice upload|ai declaration|by hand|დეკლარ|ინვოის|деклар|инвойс|загруз\S*\s+сч[её]т/i;
+  /create declaration|add declaration|update declaration|upload invoice|invoice upload|ai declaration|by hand|დეკლარ|ინვოის|деклар|инвойс|загруз\S*\s+сч[её]т/i;
 export const DECLARATION_ACTION_RE = /declaration|declare\b|დეკლარ|деклар/i;
 export const DECLARATION_STATUS_RE = /^(?:Not Declared|არ არის დეკლარირებული|Не декларировано)$/i;
 export const PARCEL_DETAILS_MODAL_RE =
