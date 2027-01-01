@@ -35,9 +35,14 @@ function mockParcels(t, parcels, events) {
   });
 }
 
-function event(type) {
+function event(type, eventHappenedAt) {
   return Response.json({
-    data: [{ relationships: { logisticEvent: { data: { attributes: { type } } } } }],
+    data: [
+      {
+        attributes: { eventHappenedAt },
+        relationships: { logisticEvent: { data: { attributes: { type } } } },
+      },
+    ],
   });
 }
 
@@ -65,7 +70,7 @@ test('publishes names and ETA, then completed events while another request is pe
   await ready.promise;
   assert.equal(list.get('XX1').description, 'Order 1');
   assert.equal(list.get('XX2').description, 'Desk lamp');
-  assert.match(list.get('XX1').processText, /^ETA /);
+  assert.equal(list.get('XX1').processText, 'ETA Jan 20');
   assert.equal(list.get('XX1').arrived, undefined);
   assert.equal(list.get('XX2').arrived, true);
   slow.resolve(event('Departure'));
@@ -127,4 +132,36 @@ test('repeated event failures keep arrival unknown until events load', async (t)
     loadParcelData('fixture', new AbortController().signal, t.mock.fn(), t.mock.fn(), cached);
   const refreshed = await load(await load());
   assert.equal(refreshed.get('XX1').arrived, undefined);
+});
+
+test('a different parcel with the same tracking number cannot inherit arrival on failure', async (t) => {
+  const order = parcel(1);
+  mockParcels(t, [order], (id) =>
+    id === 1 ? event('DistributionInPickupLocation') : new Response(null, { status: 503 }),
+  );
+  const load = (cached) =>
+    loadParcelData('fixture', new AbortController().signal, t.mock.fn(), t.mock.fn(), cached);
+  const cached = await load();
+  order.id = 2;
+  const refreshed = (await load(cached)).get('XX1');
+  assert.equal(refreshed.id, 2);
+  assert.equal(refreshed.arrived, undefined);
+  assert.equal(refreshed.previewStatusText, undefined);
+});
+
+test('cached event dates follow the local calendar across midnight', async (t) => {
+  const now = new Date(2027, 0, 18, 23, 59).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  mockParcels(t, [parcel(1)], () => event('Departure', '2027-01-18 20:30:00'));
+  const list = await loadParcelData(
+    'fixture',
+    new AbortController().signal,
+    t.mock.fn(),
+    t.mock.fn(),
+  );
+  assert.match(list.get('XX1').processText, /^Today, 20:30/);
+  writeParcelDataCache(list, 'User:fixture');
+  t.mock.timers.tick(60_000);
+  const cached = readParcelDataCache('User:fixture');
+  assert.equal(cached.info.get('XX1').processText, '1 day ago, 20:30 · ETA Jan 20');
 });

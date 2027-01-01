@@ -33,16 +33,14 @@ export async function loadParcelData(token, signal, onList, onProgress, cachedIn
     } catch {
       signal.throwIfAborted();
       events = cachedInfo.get(parcel.tracking);
-      if (events?.eventCount === undefined) return;
+      if (events?.eventCount === undefined || events.id !== parcel.id) return;
     }
     signal.throwIfAborted();
     const { latestEvent, eventCount } = events;
     const next = { ...parcel, latestEvent, eventCount };
     next.arrived = isArrivedParcel(next);
     next.previewStatusText = getEventLabel(next.latestEvent);
-    next.processText = [formatDateTime(next.latestEvent?.date), parcel.processText]
-      .filter(Boolean)
-      .join(' · ');
+    next.processText = formatProcessText(parcel.processText, latestEvent);
     parcels.set(parcel.tracking, next);
     onProgress();
   });
@@ -61,10 +59,12 @@ export function readParcelDataCache(owner) {
     )
       return null;
 
-    return {
-      fetchedAt: cache.fetchedAt,
-      info: new Map(cache.parcels.map((parcel) => [parcel.tracking, parcel])),
-    };
+    const info = new Map();
+    for (const parcel of cache.parcels) {
+      parcel.processText = formatProcessText(formatEta(parcel.expectedArrival), parcel.latestEvent);
+      info.set(parcel.tracking, parcel);
+    }
+    return { fetchedAt: cache.fetchedAt, info };
   } catch {
     return null;
   }
@@ -89,7 +89,9 @@ export function clearParcelDataCache() {
 export function parseDate(value) {
   if (!value) return null;
 
-  const normalized = /^\d{4}-\d{2}-\d{2} /.test(value) ? value.replace(' ', 'T') : value;
+  let normalized = value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) normalized = `${value}T00:00:00`;
+  else if (/^\d{4}-\d{2}-\d{2} /.test(value)) normalized = value.replace(' ', 'T');
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return null;
 
@@ -120,8 +122,7 @@ function flattenParcels(list) {
 
   for (const flight of list?.data || []) {
     const expectedArrival = flight.attributes?.expectedArrivedDate;
-    const eta = formatDate(expectedArrival);
-    const processText = eta ? `ETA ${eta}` : '';
+    const processText = formatEta(expectedArrival);
     const flightOrigin = getOriginInfo(flight);
     for (const locationType of ['deliveryLocations', 'locations']) {
       for (const location of flight.relationships?.[locationType]?.data || []) {
@@ -231,6 +232,15 @@ function getEventLabel(event) {
   };
 
   return labels[type] || event?.name?.replace(/ Process /g, ' ') || '';
+}
+
+function formatProcessText(eta, event) {
+  return [formatDateTime(event?.date), eta].filter(Boolean).join(' · ');
+}
+
+function formatEta(value) {
+  const date = formatDate(value);
+  return date ? `ETA ${date}` : '';
 }
 
 function formatDate(value) {

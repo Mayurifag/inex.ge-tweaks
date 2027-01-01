@@ -748,9 +748,10 @@ function getTrackingCode(tracking) {
 function updateTrackingDisplay(tracking, trackingCode, description) {
   if (!tracking) return;
 
-  const text = description ? prettifyPackageName(description) : trackingCode;
+  const name = prettifyPackageName(description);
+  const text = name || trackingCode;
   if (text && tracking.textContent?.trim() !== text) tracking.textContent = text;
-  if (description) {
+  if (name) {
     if (tracking.getAttribute(DESCRIPTION_ATTRIBUTE) !== text)
       tracking.setAttribute(DESCRIPTION_ATTRIBUTE, text);
   } else {
@@ -830,7 +831,7 @@ function matchesStatusText(element, pattern) {
 }
 
 function prettifyPackageName(value) {
-  const text = normalizeText(value).replace(/[_-]+/g, ' ');
+  const text = normalizeText(value.replace(/[_-]+/g, ' '));
   if (!/[a-z]/i.test(text) || text !== text.toUpperCase()) return text;
 
   return text.toLowerCase().replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
